@@ -61,8 +61,12 @@ def init_db():
         admin_pass=os.environ.get("ADMIN_PASSWORD","")
         if admin_user and admin_pass:
             old=con.execute("SELECT id FROM users WHERE username=?",(admin_user,)).fetchone()
-            if old: con.execute("UPDATE users SET is_admin=1,is_active=1 WHERE id=?",(old["id"],))
-            else: con.execute("INSERT INTO users(username,password_hash,is_admin,is_active) VALUES(?,?,1,1)",(admin_user,generate_password_hash(admin_pass)))
+            if old:
+                con.execute("UPDATE users SET password_hash=?,is_admin=1,is_active=1 WHERE id=?",
+                             (generate_password_hash(admin_pass),old["id"]))
+            else:
+                con.execute("INSERT INTO users(username,password_hash,is_admin,is_active) VALUES(?,?,1,1)",
+                            (admin_user,generate_password_hash(admin_pass)))
         else: log.warning("Set ADMIN_USERNAME and ADMIN_PASSWORD in Railway.")
         for table, additions in {
             "bots": [("last_error", "TEXT"), ("last_seen", "TIMESTAMP"), ("offset_id", "TEXT")],
@@ -356,7 +360,7 @@ def login():
         username, password = request.form.get("username", "").strip(), request.form.get("password", "")
         with db() as con:
             user = con.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
-        if user and check_password_hash(user["password_hash"], password):
+        if user and user["is_active"] and check_password_hash(user["password_hash"], password):
             session.clear()
             session["user_id"], session["username"], session["is_admin"] = user["id"], user["username"], bool(user["is_admin"])
             return redirect(url_for("dashboard"))
