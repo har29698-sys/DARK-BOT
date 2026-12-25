@@ -97,37 +97,56 @@ def parse_update(item):
     return update, msg, str(update.get("chat_id") or item.get("chat_id") or msg.get("chat_id") or "")
 
 def discover_group(bot_id, token, chat_id, update, message):
-    # First use any title delivered with the update; if absent, ask getChat for its title.
+    # The update itself does not reliably identify the conversation type.
+    # Ask getChat and trust its Chat.chat_type value (User / Bot / Group / Channel).
     title = (update.get("chat_title") or update.get("title") or message.get("chat_title")
              or message.get("title") or "")
-    chat_type = update.get("chat_type") or message.get("chat_type") or ""
-    if update.get("type") == "NewMessage":
-        chat_type = chat_type or ""
-    if not title:
-        try:
-            info = api(token, "getChat", {"chat_id": chat_id}, timeout=10)
-            data = info.get("data") or {}
-            chat = data.get("chat") if isinstance(data, dict) else {}
-            if isinstance(chat, dict):
-                title = chat.get("title") or chat.get("first_name") or chat.get("username") or ""
-                chat_type = chat.get("chat_type") or chat_type
-        except Exception as exc:
-            log.warning("getChat title lookup failed for %s: %s", chat_id, exc)
-    title = str(title or "گروه بدون نام")[:120]
+    chat_type = (update.get("chat_type") or message.get("chat_type") or "")
+    try:
+        info = api(token, "getChat", {"chat_id": chat_id}, timeout=10)
+        data = info.get("data") or {}
+        chat = data.get("chat") if isinstance(data, dict) else {}
+        if isinstance(chat, dict):
+            title = (chat.get("title") or chat.get("first_name") or chat.get("username")
+                     or title)
+            chat_type = chat.get("chat_type") or chat_type
+    except Exception as exc:
+        log.warning("getChat lookup failed for %s: %s", chat_id, exc)
+
+    normalized_type = str(chat_type or "").strip().lower()
+    if normalized_type in ("group", "گروه"):
+        category = "group"
+    elif normalized_type in ("user", "bot", "private", "userchat", "botchat"):
+        category = "private"
+    elif normalized_type in ("channel", "کانال"):
+        category = "channel"
+    else:
+        # Unknown type must never be treated as a group or get anti-link actions.
+        category = "unknown"
+
+    fallback = "گروه بدون نام" if category == "group" else (
+        "گفتگوی خصوصی بدون نام" if category == "private" else
+        "کانال بدون نام" if category == "channel" else "گفتگوی تشخیص‌داده‌نشده")
+    title = str(title or fallback)[:120]
     with db() as con:
         con.execute("""INSERT INTO groups(bot_id,chat_id,title,chat_type,last_seen)
             VALUES(?,?,?,?,CURRENT_TIMESTAMP)
             ON CONFLICT(bot_id,chat_id) DO UPDATE SET
-            title=CASE WHEN excluded.title='' OR excluded.title='گروه بدون نام'
-                       OR groups.title=excluded.chat_id THEN excluded.title ELSE excluded.title END,
+            title=CASE WHEN excluded.title NOT IN
+                ('گروه بدون نام','گفتگوی خصوصی بدون نام','کانال بدون نام','گفتگوی تشخیص‌داده‌نشده')
+                THEN excluded.title ELSE groups.title END,
             chat_type=CASE WHEN excluded.chat_type='' THEN groups.chat_type ELSE excluded.chat_type END,
             last_seen=CURRENT_TIMESTAMP""",
             (bot_id, chat_id, title, str(chat_type)[:40]))
+    return category
 
 def process_message(bot_id, token, update, msg, chat_id):
     if not chat_id:
         return
-    discover_group(bot_id, token, chat_id, update, msg)
+    category = discover_group(bot_id, token, chat_id, update, msg)
+    # Private chats and channels are tracked separately and are never moderated.
+    if category != "group":
+        return
     message_id = msg.get("message_id")
     text = msg.get("text") or msg.get("caption") or ""
     with db() as con:
@@ -328,7 +347,7 @@ def toggle_bot(bot_id):
 def toggle_group(group_id):
     with db() as con:
         group = con.execute("""SELECT g.*,b.token,b.enabled AS bot_enabled FROM groups g
-            JOIN bots b ON b.id=g.bot_id WHERE g.id=? AND b.user_id=?""",
+            JOIN bots b ON b.id=g.bot_id WHERE g.id=? AND b.user_id=? AND LOWER(g.chat_type)='group'""",
             (group_id, session["user_id"])).fetchone()
     if not group:
         return "گروه پیدا نشد.", 404
