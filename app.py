@@ -97,20 +97,32 @@ def parse_update(item):
     return update, msg, str(update.get("chat_id") or item.get("chat_id") or msg.get("chat_id") or "")
 
 def discover_group(bot_id, token, chat_id, update, message):
+    # First use any title delivered with the update; if absent, ask getChat for its title.
     title = (update.get("chat_title") or update.get("title") or message.get("chat_title")
-             or message.get("chat_title") or chat_id)
-    chat_type = update.get("chat_type") or update.get("type") or ""
-    # NewMessage is an update type, not a chat type; only store a real chat type if supplied.
-    if chat_type == "NewMessage":
-        chat_type = ""
+             or message.get("title") or "")
+    chat_type = update.get("chat_type") or message.get("chat_type") or ""
+    if update.get("type") == "NewMessage":
+        chat_type = chat_type or ""
+    if not title:
+        try:
+            info = api(token, "getChat", {"chat_id": chat_id}, timeout=10)
+            data = info.get("data") or {}
+            chat = data.get("chat") if isinstance(data, dict) else {}
+            if isinstance(chat, dict):
+                title = chat.get("title") or chat.get("first_name") or chat.get("username") or ""
+                chat_type = chat.get("chat_type") or chat_type
+        except Exception as exc:
+            log.warning("getChat title lookup failed for %s: %s", chat_id, exc)
+    title = str(title or "گروه بدون نام")[:120]
     with db() as con:
         con.execute("""INSERT INTO groups(bot_id,chat_id,title,chat_type,last_seen)
             VALUES(?,?,?,?,CURRENT_TIMESTAMP)
             ON CONFLICT(bot_id,chat_id) DO UPDATE SET
-            title=CASE WHEN excluded.title='' THEN groups.title ELSE excluded.title END,
+            title=CASE WHEN excluded.title='' OR excluded.title='گروه بدون نام'
+                       THEN groups.title ELSE excluded.title END,
             chat_type=CASE WHEN excluded.chat_type='' THEN groups.chat_type ELSE excluded.chat_type END,
             last_seen=CURRENT_TIMESTAMP""",
-            (bot_id, chat_id, str(title)[:120], str(chat_type)[:40]))
+            (bot_id, chat_id, title, str(chat_type)[:40]))
 
 def process_message(bot_id, token, update, msg, chat_id):
     if not chat_id:
@@ -339,6 +351,33 @@ def toggle_group(group_id):
                     (int(enabled), group_id))
     flash("ضد لینک برای این گروه فعال شد." if enabled else "ضد لینک این گروه خاموش شد.", "success")
     return redirect(url_for("dashboard"))
+
+@app.route("/groups/<int:group_id>/leave", methods=["POST"])
+@login_required
+def leave_group(group_id):
+    with db() as con:
+        group = con.execute("""SELECT g.*,b.token,b.name AS bot_name FROM groups g
+            JOIN bots b ON b.id=g.bot_id WHERE g.id=? AND b.user_id=?""",
+            (group_id, session["user_id"])).fetchone()
+    if not group:
+        return "گروه پیدا نشد.", 404
+    try:
+        # Attempt the Rubika Bot API leaveChat operation. The currently published
+        # Bot API method list may not expose it; if unsupported, retain the group record.
+        result = api(group["token"], "leaveChat", {"chat_id": group["chat_id"]}, timeout=15)
+        if not api_ok(result):
+            error = result.get("description") or result.get("message") or result.get("status_det") or str(result)
+            set_group_error(group["bot_id"], group["chat_id"], error)
+            flash("روبیکا درخواست ترک گروه را نپذیرفت: " + str(error)[:220], "error")
+            return redirect(url_for("dashboard"))
+        with db() as con:
+            con.execute("DELETE FROM groups WHERE id=?", (group_id,))
+        flash("درخواست ترک گروه با موفقیت انجام شد و گروه از فهرست حذف شد.", "success")
+    except Exception as exc:
+        set_group_error(group["bot_id"], group["chat_id"], exc)
+        flash("ترک گروه از طریق Bot API در دسترس نبود یا خطا داد: " + str(exc)[:220], "error")
+    return redirect(url_for("dashboard"))
+
 
 @app.route("/bots/<int:bot_id>/send", methods=["GET", "POST"])
 @login_required
