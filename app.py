@@ -97,15 +97,19 @@ def parse_update(item):
     return update, msg, str(update.get("chat_id") or item.get("chat_id") or msg.get("chat_id") or "")
 
 def discover_group(bot_id, token, chat_id, update, message):
-    # The update itself does not reliably identify the conversation type.
-    # Ask getChat and trust its Chat.chat_type value (User / Bot / Group / Channel).
+    # Read chat metadata from every documented/commonly returned response shape.
     title = (update.get("chat_title") or update.get("title") or message.get("chat_title")
              or message.get("title") or "")
-    chat_type = (update.get("chat_type") or message.get("chat_type") or "")
+    chat_obj = update.get("chat") or message.get("chat") or {}
+    chat_type = (update.get("chat_type") or message.get("chat_type")
+                 or (chat_obj.get("chat_type") if isinstance(chat_obj, dict) else "") or "")
     try:
         info = api(token, "getChat", {"chat_id": chat_id}, timeout=10)
         data = info.get("data") or {}
         chat = data.get("chat") if isinstance(data, dict) else {}
+        # Some API wrappers return the Chat object directly under data.
+        if not isinstance(chat, dict) or not chat:
+            chat = data if isinstance(data, dict) else {}
         if isinstance(chat, dict):
             title = (chat.get("title") or chat.get("first_name") or chat.get("username")
                      or title)
@@ -113,16 +117,20 @@ def discover_group(bot_id, token, chat_id, update, message):
     except Exception as exc:
         log.warning("getChat lookup failed for %s: %s", chat_id, exc)
 
-    normalized_type = str(chat_type or "").strip().lower()
-    if normalized_type in ("group", "گروه"):
+    raw_type = str(chat_type or "").strip()
+    normalized_type = raw_type.lower()
+    if normalized_type == "group" or normalized_type == "گروه":
         category = "group"
+        stored_type = "Group"
     elif normalized_type in ("user", "bot", "private", "userchat", "botchat"):
         category = "private"
+        stored_type = raw_type or "User"
     elif normalized_type in ("channel", "کانال"):
         category = "channel"
+        stored_type = "Channel"
     else:
-        # Unknown type must never be treated as a group or get anti-link actions.
         category = "unknown"
+        stored_type = raw_type or "Unknown"
 
     fallback = "گروه بدون نام" if category == "group" else (
         "گفتگوی خصوصی بدون نام" if category == "private" else
@@ -135,9 +143,10 @@ def discover_group(bot_id, token, chat_id, update, message):
             title=CASE WHEN excluded.title NOT IN
                 ('گروه بدون نام','گفتگوی خصوصی بدون نام','کانال بدون نام','گفتگوی تشخیص‌داده‌نشده')
                 THEN excluded.title ELSE groups.title END,
-            chat_type=CASE WHEN excluded.chat_type='' THEN groups.chat_type ELSE excluded.chat_type END,
+            chat_type=excluded.chat_type,
             last_seen=CURRENT_TIMESTAMP""",
-            (bot_id, chat_id, title, str(chat_type)[:40]))
+            (bot_id, chat_id, title, stored_type))
+    log.info("Chat classified bot=%s chat=%s type=%s category=%s", bot_id, chat_id, stored_type, category)
     return category
 
 def process_message(bot_id, token, update, msg, chat_id):
