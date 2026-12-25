@@ -119,7 +119,7 @@ def discover_group(bot_id, token, chat_id, update, message):
             VALUES(?,?,?,?,CURRENT_TIMESTAMP)
             ON CONFLICT(bot_id,chat_id) DO UPDATE SET
             title=CASE WHEN excluded.title='' OR excluded.title='گروه بدون نام'
-                       THEN groups.title ELSE excluded.title END,
+                       OR groups.title=excluded.chat_id THEN excluded.title ELSE excluded.title END,
             chat_type=CASE WHEN excluded.chat_type='' THEN groups.chat_type ELSE excluded.chat_type END,
             last_seen=CURRENT_TIMESTAMP""",
             (bot_id, chat_id, title, str(chat_type)[:40]))
