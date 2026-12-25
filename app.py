@@ -358,7 +358,7 @@ def login():
             user = con.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
         if user and check_password_hash(user["password_hash"], password):
             session.clear()
-            session["user_id"], session["username"] = user["id"], user["username"]
+            session["user_id"], session["username"], session["is_admin"] = user["id"], user["username"], bool(user["is_admin"])
             return redirect(url_for("dashboard"))
         flash("نام کاربری یا رمز عبور اشتباه است.", "error")
     return render_template("auth.html", mode="login")
