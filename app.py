@@ -1,10 +1,11 @@
 import os, re, time, sqlite3, threading, logging
+from datetime import date
 from functools import wraps
 from flask import Flask, render_template, request, redirect, url_for, session, flash
 from werkzeug.security import generate_password_hash, check_password_hash
 import requests
 
-VERSION = "3.2"
+VERSION = "3.3"
 API = "https://botapi.rubika.ir/v3/{}/{}"
 DB = os.environ.get("DARKBOT_DB", "darkbot.db")
 APP_SECRET = os.environ.get("DARKBOT_SECRET")
@@ -41,7 +42,7 @@ def init_db():
     with db() as con:
         con.execute("""CREATE TABLE IF NOT EXISTS users(
             id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
-            password_hash TEXT NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
+            password_hash TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1, is_admin INTEGER NOT NULL DEFAULT 0, subscription_end TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
         con.execute("""CREATE TABLE IF NOT EXISTS bots(
             id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             name TEXT NOT NULL, token TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0,
@@ -53,6 +54,16 @@ def init_db():
             last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             deleted_count INTEGER NOT NULL DEFAULT 0, last_error TEXT,
             UNIQUE(bot_id, chat_id))""")
+        user_cols={r["name"] for r in con.execute("PRAGMA table_info(users)")}
+        for name,kind in [("is_active","INTEGER NOT NULL DEFAULT 1"),("is_admin","INTEGER NOT NULL DEFAULT 0"),("subscription_end","TEXT")]:
+            if name not in user_cols: con.execute(f"ALTER TABLE users ADD COLUMN {name} {kind}")
+        admin_user=os.environ.get("ADMIN_USERNAME","").strip()
+        admin_pass=os.environ.get("ADMIN_PASSWORD","")
+        if admin_user and admin_pass:
+            old=con.execute("SELECT id FROM users WHERE username=?",(admin_user,)).fetchone()
+            if old: con.execute("UPDATE users SET is_admin=1,is_active=1 WHERE id=?",(old["id"],))
+            else: con.execute("INSERT INTO users(username,password_hash,is_admin,is_active) VALUES(?,?,1,1)",(admin_user,generate_password_hash(admin_pass)))
+        else: log.warning("Set ADMIN_USERNAME and ADMIN_PASSWORD in Railway.")
         for table, additions in {
             "bots": [("last_error", "TEXT"), ("last_seen", "TIMESTAMP"), ("offset_id", "TEXT")],
             "groups": [("chat_type", "TEXT DEFAULT ''"), ("auto_reply_enabled", "INTEGER NOT NULL DEFAULT 0"), ("deleted_count", "INTEGER NOT NULL DEFAULT 0"),
@@ -62,6 +73,15 @@ def init_db():
             for name, kind in additions:
                 if name not in cols:
                     con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+
+def subscription_days(user):
+    if not user or not user["subscription_end"]: return None
+    try: return (date.fromisoformat(user["subscription_end"])-date.today()).days
+    except (TypeError,ValueError): return -1
+
+def account_allowed(user):
+    days=subscription_days(user)
+    return bool(user and user["is_active"] and (days is None or days >= 0))
 
 def api(token, method, payload=None, timeout=18):
     response = requests.post(API.format(token, method), json=payload or {}, timeout=timeout)
@@ -230,6 +250,12 @@ def worker_loop(bot_id, token, stop_event):
     log.info("Worker started for bot %s", bot_id)
     while not stop_event.is_set():
         try:
+            with db() as con:
+                owner=con.execute("SELECT u.is_active,u.subscription_end FROM bots b JOIN users u ON u.id=b.user_id WHERE b.id=?",(bot_id,)).fetchone()
+            if not account_allowed(owner):
+                with db() as con: con.execute("UPDATE bots SET enabled=0 WHERE id=?",(bot_id,))
+                log.info("Worker stopped: account inactive/expired bot=%s",bot_id)
+                break
             payload = {"limit": 100}
             if offset:
                 payload["offset_id"] = str(offset)
@@ -290,7 +316,7 @@ def stop_worker(bot_id):
 
 def sync_workers():
     with db() as con:
-        rows = con.execute("SELECT id,token FROM bots WHERE enabled=1").fetchall()
+        rows = con.execute("""SELECT b.id,b.token FROM bots b JOIN users u ON u.id=b.user_id WHERE b.enabled=1 AND u.is_active=1 AND (u.subscription_end IS NULL OR u.subscription_end>=?)""",(date.today().isoformat(),)).fetchall()
     for row in rows:
         start_worker(row["id"], row["token"])
 
@@ -321,22 +347,8 @@ def index():
 
 @app.route("/register", methods=["GET", "POST"])
 def register():
-    if request.method == "POST":
-        username = request.form.get("username", "").strip()
-        password = request.form.get("password", "")
-        if len(username) < 3 or len(username) > 40 or len(password) < 8:
-            flash("نام کاربری باید ۳ تا ۴۰ و رمز عبور حداقل ۸ کاراکتر باشد.", "error")
-        else:
-            try:
-                with db() as con:
-                    cur = con.execute("INSERT INTO users(username,password_hash) VALUES(?,?)",
-                                      (username, generate_password_hash(password)))
-                    session.clear()
-                    session["user_id"], session["username"] = cur.lastrowid, username
-                return redirect(url_for("dashboard"))
-            except sqlite3.IntegrityError:
-                flash("این نام کاربری قبلاً ثبت شده است.", "error")
-    return render_template("auth.html", mode="register")
+    flash("ساخت حساب فقط از طریق مدیر سیستم انجام می‌شود.", "error")
+    return redirect(url_for("login"))
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
@@ -360,6 +372,7 @@ def logout():
 @login_required
 def dashboard():
     with db() as con:
+        account=con.execute("SELECT * FROM users WHERE id=?",(session["user_id"],)).fetchone()
         bots = con.execute("SELECT * FROM bots WHERE user_id=? ORDER BY id DESC",
                            (session["user_id"],)).fetchall()
         groups = con.execute("""SELECT g.*,b.name AS bot_name,b.enabled AS bot_enabled
@@ -370,7 +383,7 @@ def dashboard():
             FROM groups g JOIN bots b ON b.id=g.bot_id
             WHERE b.user_id=? AND LOWER(g.chat_type) IN ('user','bot','private')
             ORDER BY g.last_seen DESC""", (session["user_id"],)).fetchall()
-    return render_template("dashboard.html", bots=bots, groups=groups, private_chats=private_chats)
+    return render_template("dashboard.html", bots=bots, groups=groups, private_chats=private_chats, account=account, days_left=subscription_days(account), account_allowed=account_allowed(account))
 
 @app.route("/bots/add", methods=["POST"])
 @login_required
@@ -405,6 +418,10 @@ def toggle_bot(bot_id):
                           (bot_id, session["user_id"])).fetchone()
         if not bot:
             return "ربات پیدا نشد.", 404
+        owner=con.execute("SELECT * FROM users WHERE id=?",(session["user_id"],)).fetchone()
+        if not account_allowed(owner):
+            flash("حساب غیرفعال است یا اشتراک آن به پایان رسیده.","error")
+            return redirect(url_for("dashboard"))
         enabled = 0 if bot["enabled"] else 1
         con.execute("UPDATE bots SET enabled=?,last_error=NULL WHERE id=?", (enabled, bot_id))
     if enabled:
@@ -542,6 +559,62 @@ def delete_bot(bot_id):
     stop_worker(bot_id)
     flash("ربات و گروه‌های ثبت‌شده‌اش حذف شدند.", "success")
     return redirect(url_for("dashboard"))
+
+
+@app.route("/admin")
+@login_required
+def admin_panel():
+    with db() as con:
+        me=con.execute("SELECT is_admin FROM users WHERE id=?",(session["user_id"],)).fetchone()
+        if not me or not me["is_admin"]: return "دسترسی غیرمجاز",403
+        users=con.execute("SELECT u.*,(SELECT COUNT(*) FROM bots b WHERE b.user_id=u.id) AS bot_count FROM users u ORDER BY u.id DESC").fetchall()
+    return render_template("admin.html",users=users,today=date.today().isoformat())
+
+@app.route("/admin/users/create",methods=["POST"])
+@login_required
+def admin_create_user():
+    username=request.form.get("username","").strip(); password=request.form.get("password","")
+    end=request.form.get("subscription_end","").strip() or None
+    with db() as con:
+        me=con.execute("SELECT is_admin FROM users WHERE id=?",(session["user_id"],)).fetchone()
+        if not me or not me["is_admin"]: return "دسترسی غیرمجاز",403
+        if len(username)<3 or len(password)<8: flash("نام کاربری حداقل ۳ و رمز عبور حداقل ۸ کاراکتر باشد.","error")
+        else:
+            try:
+                if end: date.fromisoformat(end)
+                con.execute("INSERT INTO users(username,password_hash,subscription_end,is_active) VALUES(?,?,?,1)",(username,generate_password_hash(password),end))
+                flash("حساب ساخته شد.","success")
+            except sqlite3.IntegrityError: flash("این نام کاربری وجود دارد.","error")
+            except ValueError: flash("تاریخ اشتراک معتبر نیست.","error")
+    return redirect(url_for("admin_panel"))
+
+@app.route("/admin/users/<int:user_id>/update",methods=["POST"])
+@login_required
+def admin_update_user(user_id):
+    end=request.form.get("subscription_end","").strip() or None
+    active=1 if request.form.get("is_active")=="1" else 0
+    password=request.form.get("password","")
+    try:
+        if end: date.fromisoformat(end)
+    except ValueError:
+        flash("تاریخ اشتراک معتبر نیست.","error"); return redirect(url_for("admin_panel"))
+    with db() as con:
+        me=con.execute("SELECT is_admin FROM users WHERE id=?",(session["user_id"],)).fetchone()
+        target=con.execute("SELECT * FROM users WHERE id=?",(user_id,)).fetchone()
+        if not me or not me["is_admin"]: return "دسترسی غیرمجاز",403
+        if not target: return "کاربر پیدا نشد",404
+        if target["is_admin"] and user_id==session["user_id"] and not active:
+            flash("نمی‌توانی مدیر فعلی را غیرفعال کنی.","error"); return redirect(url_for("admin_panel"))
+        if password and len(password)<8:
+            flash("رمز عبور حداقل ۸ کاراکتر باشد.","error"); return redirect(url_for("admin_panel"))
+        if password: con.execute("UPDATE users SET is_active=?,subscription_end=?,password_hash=? WHERE id=?",(active,end,generate_password_hash(password),user_id))
+        else: con.execute("UPDATE users SET is_active=?,subscription_end=? WHERE id=?",(active,end,user_id))
+        if not active or (end and end<date.today().isoformat()):
+            bots=con.execute("SELECT id FROM bots WHERE user_id=?",(user_id,)).fetchall()
+            con.execute("UPDATE bots SET enabled=0 WHERE user_id=?",(user_id,))
+            for b in bots: stop_worker(b["id"])
+    flash("تغییرات ذخیره شد.","success")
+    return redirect(url_for("admin_panel"))
 
 @app.route("/health")
 def health():
