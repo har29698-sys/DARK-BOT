@@ -4,7 +4,7 @@ from flask import Flask, render_template, request, redirect, url_for, session, f
 from werkzeug.security import generate_password_hash, check_password_hash
 import requests
 
-VERSION = "3.1"
+VERSION = "3.2"
 API = "https://botapi.rubika.ir/v3/{}/{}"
 DB = os.environ.get("DARKBOT_DB", "darkbot.db")
 APP_SECRET = os.environ.get("DARKBOT_SECRET")
@@ -183,12 +183,29 @@ def process_message(bot_id, token, update, msg, chat_id):
                 log.exception("Auto reply request failed")
         return
 
-    # Channels are tracked but are not moderated or auto-replied to.
+    # Group auto-replies and anti-link are independent switches.
     if category != "group":
         return
     with db() as con:
-        group = con.execute("SELECT antilink_enabled FROM groups WHERE bot_id=? AND chat_id=?",
-                            (bot_id, chat_id)).fetchone()
+        group = con.execute(
+            "SELECT antilink_enabled,auto_reply_enabled FROM groups WHERE bot_id=? AND chat_id=?",
+            (bot_id, chat_id)).fetchone()
+
+    if (group and group["auto_reply_enabled"] and text
+            and re.search(r"(سلام|درود)", str(text), re.IGNORECASE)
+            and str(text).strip() not in ("سلام! خوبی؟", "سلام خوبی؟")):
+        try:
+            result = api(token, "sendMessage", {"chat_id": chat_id, "text": "سلام! خوبی؟"})
+            if not api_ok(result):
+                error = result.get("description") or result.get("message") or str(result)
+                set_group_error(bot_id, chat_id, error)
+                log.warning("Group auto reply failed bot=%s chat=%s: %s", bot_id, chat_id, error)
+            else:
+                log.info("Group auto reply sent bot=%s chat=%s", bot_id, chat_id)
+        except Exception as exc:
+            set_group_error(bot_id, chat_id, exc)
+            log.exception("Group auto reply request failed")
+
     if not group or not group["antilink_enabled"] or not message_id or not LINK_RE.search(str(text)):
         return
     try:
@@ -426,6 +443,26 @@ def toggle_group(group_id):
                     (int(enabled), group_id))
     flash("ضد لینک برای این گروه فعال شد." if enabled else "ضد لینک این گروه خاموش شد.", "success")
     return redirect(url_for("dashboard"))
+
+@app.route("/groups/<int:group_id>/auto-reply/toggle", methods=["POST"])
+@login_required
+def toggle_group_auto_reply(group_id):
+    with db() as con:
+        group = con.execute("""SELECT g.*,b.enabled AS bot_enabled FROM groups g
+            JOIN bots b ON b.id=g.bot_id
+            WHERE g.id=? AND b.user_id=? AND LOWER(g.chat_type)='group'""",
+            (group_id, session["user_id"])).fetchone()
+        if not group:
+            return "گروه پیدا نشد.", 404
+        if not group["bot_enabled"]:
+            flash("ابتدا خود ربات را روشن کن.", "error")
+            return redirect(url_for("dashboard"))
+        enabled = not bool(group["auto_reply_enabled"])
+        con.execute("UPDATE groups SET auto_reply_enabled=?,last_error=NULL WHERE id=?",
+                    (int(enabled), group_id))
+    flash("پاسخ‌گویی خودکار گروه فعال شد." if enabled else "پاسخ‌گویی خودکار گروه خاموش شد.", "success")
+    return redirect(url_for("dashboard"))
+
 
 @app.route("/chats/<int:chat_id>/auto-reply/toggle", methods=["POST"])
 @login_required
