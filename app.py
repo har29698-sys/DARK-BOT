@@ -1,110 +1,212 @@
-import os, re, time, sqlite3, threading, requests
+import os, re, time, sqlite3, threading, logging
 from functools import wraps
 from flask import Flask, render_template, request, redirect, url_for, session, flash
 from werkzeug.security import generate_password_hash, check_password_hash
+import requests
 
-APP_SECRET = os.environ.get("DARKBOT_SECRET", "change-this-secret-before-deploy")
-DB = os.environ.get("DARKBOT_DB", "darkbot.db")
 API = "https://botapi.rubika.ir/v3/{}/{}"
+DB = os.environ.get("DARKBOT_DB", "darkbot.db")
+APP_SECRET = os.environ.get("DARKBOT_SECRET")
+if not APP_SECRET:
+    APP_SECRET = "dev-only-change-this-secret"
+    logging.warning("DARKBOT_SECRET is not set; configure a strong secret in Railway.")
 app = Flask(__name__)
 app.secret_key = APP_SECRET
-workers = {}
-workers_lock = threading.Lock()
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                  SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE", "0") == "1",
+                  MAX_CONTENT_LENGTH=2 * 1024 * 1024)
+logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
+log = logging.getLogger("darkbot")
 
-# URL detector: common web links, www links, and bare common domains.
-LINK_RE = re.compile(
-    r"(?i)(?:https?://|www\\.)\\S+|\\b(?:[a-z0-9-]+\\.)+(?:com|ir|net|org|info|biz|co|io|me|app|dev|shop|site|xyz|online|link|tv|gg| ru|uk|us|de|fr|tr|рф)\\b(?:/\\S*)?"
-)
+LINK_RE = re.compile(r"""(?ix)
+    (?:https?://|ftp://|www\.)[^\s<>()]+
+    |\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+
+      (?:com|ir|net|org|info|biz|co|io|me|app|dev|shop|site|xyz|online|link|tv|gg|ru|uk|us|de|fr|tr|edu|gov|pro|live|store|cloud|top|click|ly|to)
+      (?:/[^\s<>()]*)?
+""")
+URL_CLEAN_RE = re.compile(r"[.,!?،؛:]+$")
+
+workers, workers_lock = {}, threading.RLock()
+_started = False
 
 def db():
-    con = sqlite3.connect(DB, timeout=20)
+    con = sqlite3.connect(DB, timeout=25)
     con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys=ON")
     return con
 
 def init_db():
+    os.makedirs(os.path.dirname(os.path.abspath(DB)), exist_ok=True)
     with db() as con:
         con.execute("""CREATE TABLE IF NOT EXISTS users(
             id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
-            password_hash TEXT NOT NULL)""")
+            password_hash TEXT NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
         con.execute("""CREATE TABLE IF NOT EXISTS bots(
-            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
-            name TEXT NOT NULL, token TEXT NOT NULL,
-            enabled INTEGER NOT NULL DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
-        # Safe migration for databases created by the first version.
-        cols = [r["name"] for r in con.execute("PRAGMA table_info(bots)").fetchall()]
-        if "enabled" not in cols:
-            con.execute("ALTER TABLE bots ADD COLUMN enabled INTEGER NOT NULL DEFAULT 0")
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            name TEXT NOT NULL, token TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT, last_seen TIMESTAMP, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS groups(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+            chat_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', chat_type TEXT DEFAULT '',
+            antilink_enabled INTEGER NOT NULL DEFAULT 0, last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            deleted_count INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+            UNIQUE(bot_id, chat_id))""")
+        for table, additions in {
+            "bots": [("last_error", "TEXT"), ("last_seen", "TIMESTAMP")],
+            "groups": [("chat_type", "TEXT DEFAULT ''"), ("deleted_count", "INTEGER NOT NULL DEFAULT 0"),
+                       ("last_error", "TEXT"), ("last_seen", "TIMESTAMP")],
+        }.items():
+            cols = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
+            for name, kind in additions:
+                if name not in cols:
+                    con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
 
-def api(token, method, payload=None, timeout=15):
-    r = requests.post(API.format(token, method), json=payload or {}, timeout=timeout)
-    r.raise_for_status()
-    return r.json()
+def api(token, method, payload=None, timeout=18):
+    response = requests.post(API.format(token, method), json=payload or {}, timeout=timeout)
+    response.raise_for_status()
+    data = response.json()
+    if not isinstance(data, dict):
+        raise RuntimeError("پاسخ نامعتبر از API روبیکا")
+    return data
 
-def has_link(text):
-    return bool(text and LINK_RE.search(text))
+def api_ok(data):
+    return str(data.get("status", "")).upper() == "OK"
 
-def delete_link_message(token, chat_id, message_id):
+def set_bot_error(bot_id, message):
+    with db() as con:
+        con.execute("UPDATE bots SET last_error=? WHERE id=?", (str(message)[:500], bot_id))
+
+def set_group_error(bot_id, chat_id, message):
+    with db() as con:
+        con.execute("UPDATE groups SET last_error=? WHERE bot_id=? AND chat_id=?",
+                    (str(message)[:500], bot_id, str(chat_id)))
+
+def extract_updates(result):
+    root = result.get("data") if isinstance(result.get("data"), dict) else result
+    updates = root.get("updates") or result.get("updates") or []
+    next_offset = root.get("next_offset_id") or result.get("next_offset_id")
+    return updates if isinstance(updates, list) else [], next_offset
+
+def parse_update(item):
+    if not isinstance(item, dict):
+        return None, None, None
+    update = item.get("update") if isinstance(item.get("update"), dict) else item
+    msg = update.get("new_message") or update.get("updated_message") or item.get("new_message")
+    if not isinstance(msg, dict):
+        return update, None, None
+    return update, msg, str(update.get("chat_id") or item.get("chat_id") or msg.get("chat_id") or "")
+
+def discover_group(bot_id, token, chat_id, update, message):
+    title = (update.get("chat_title") or update.get("title") or message.get("chat_title")
+             or message.get("chat_title") or chat_id)
+    chat_type = update.get("chat_type") or update.get("type") or ""
+    # NewMessage is an update type, not a chat type; only store a real chat type if supplied.
+    if chat_type == "NewMessage":
+        chat_type = ""
+    with db() as con:
+        con.execute("""INSERT INTO groups(bot_id,chat_id,title,chat_type,last_seen)
+            VALUES(?,?,?,?,CURRENT_TIMESTAMP)
+            ON CONFLICT(bot_id,chat_id) DO UPDATE SET
+            title=CASE WHEN excluded.title='' THEN groups.title ELSE excluded.title END,
+            chat_type=CASE WHEN excluded.chat_type='' THEN groups.chat_type ELSE excluded.chat_type END,
+            last_seen=CURRENT_TIMESTAMP""",
+            (bot_id, chat_id, str(title)[:120], str(chat_type)[:40]))
+
+def process_message(bot_id, token, update, msg, chat_id):
+    if not chat_id:
+        return
+    discover_group(bot_id, token, chat_id, update, msg)
+    message_id = msg.get("message_id")
+    text = msg.get("text") or msg.get("caption") or ""
+    with db() as con:
+        group = con.execute("SELECT antilink_enabled FROM groups WHERE bot_id=? AND chat_id=?",
+                            (bot_id, chat_id)).fetchone()
+    if not group or not group["antilink_enabled"] or not message_id or not LINK_RE.search(str(text)):
+        return
     try:
-        result = api(token, "deleteMessage", {"chat_id": str(chat_id), "message_id": str(message_id)})
-        return result.get("status") == "OK"
-    except Exception:
-        return False
+        result = api(token, "deleteMessage", {"chat_id": chat_id, "message_id": str(message_id)})
+        if api_ok(result):
+            with db() as con:
+                con.execute("""UPDATE groups SET deleted_count=deleted_count+1,last_error=NULL
+                               WHERE bot_id=? AND chat_id=?""", (bot_id, chat_id))
+            log.info("Deleted link message bot=%s chat=%s message=%s", bot_id, chat_id, message_id)
+        else:
+            error = result.get("description") or result.get("message") or str(result)
+            set_group_error(bot_id, chat_id, error)
+            log.warning("deleteMessage failed: %s", error)
+    except Exception as exc:
+        set_group_error(bot_id, chat_id, exc)
+        log.exception("deleteMessage request failed")
 
 def worker_loop(bot_id, token, stop_event):
     offset = None
+    log.info("Worker started for bot %s", bot_id)
     while not stop_event.is_set():
         try:
             payload = {"limit": 100}
             if offset:
-                payload["offset_id"] = offset
-            result = api(token, "getUpdates", payload, timeout=25)
-            data = result.get("data") or {}
-            updates = data.get("updates") or result.get("updates") or []
-            next_offset = data.get("next_offset_id") or result.get("next_offset_id")
+                payload["offset_id"] = str(offset)
+            result = api(token, "getUpdates", payload, timeout=28)
+            if not api_ok(result):
+                set_bot_error(bot_id, result.get("description") or result.get("message") or str(result))
+                stop_event.wait(6)
+                continue
+            updates, next_offset = extract_updates(result)
             for item in updates:
-                update = item.get("update", item)
-                msg = update.get("new_message") or update.get("updated_message")
-                if not msg:
-                    continue
-                text = msg.get("text") or ""
-                chat_id = update.get("chat_id") or item.get("chat_id")
-                message_id = msg.get("message_id")
-                # Only text links are checked in this starter version.
-                if chat_id and message_id and has_link(text):
-                    delete_link_message(token, chat_id, message_id)
+                update, msg, chat_id = parse_update(item)
+                if msg and chat_id:
+                    try:
+                        process_message(bot_id, token, update, msg, chat_id)
+                    except Exception:
+                        log.exception("Update processing failed")
+                else:
+                    log.debug("Ignored unsupported update: %s", item)
+            with db() as con:
+                con.execute("UPDATE bots SET last_seen=CURRENT_TIMESTAMP,last_error=NULL WHERE id=?", (bot_id,))
             if next_offset:
                 offset = str(next_offset)
-            elif updates:
-                last_id = updates[-1].get("update_id") or updates[-1].get("id")
-                if last_id:
-                    offset = str(last_id)
-            stop_event.wait(1.5 if updates else 3)
-        except Exception:
-            stop_event.wait(5)
+            stop_event.wait(1.2 if updates else 2.5)
+        except Exception as exc:
+            set_bot_error(bot_id, exc)
+            log.exception("Polling failed for bot %s", bot_id)
+            stop_event.wait(6)
+    log.info("Worker stopped for bot %s", bot_id)
 
 def start_worker(bot_id, token):
     with workers_lock:
-        old = workers.get(bot_id)
-        if old and old[0].is_alive():
+        current = workers.get(bot_id)
+        if current and current[0].is_alive():
             return
-        stop_event = threading.Event()
-        thread = threading.Thread(target=worker_loop, args=(bot_id, token, stop_event), daemon=True)
-        workers[bot_id] = (stop_event, thread)
+        stop = threading.Event()
+        thread = threading.Thread(target=worker_loop, args=(bot_id, token, stop),
+                                  daemon=True, name=f"darkbot-{bot_id}")
+        workers[bot_id] = (stop, thread)
         thread.start()
 
 def stop_worker(bot_id):
     with workers_lock:
-        item = workers.get(bot_id)
-        if item:
-            item[0].set()
-            workers.pop(bot_id, None)
+        current = workers.pop(bot_id, None)
+        if current:
+            current[0].set()
 
 def sync_workers():
     with db() as con:
         rows = con.execute("SELECT id,token FROM bots WHERE enabled=1").fetchall()
     for row in rows:
         start_worker(row["id"], row["token"])
+
+def ensure_runtime():
+    global _started
+    if not _started:
+        with workers_lock:
+            if not _started:
+                init_db()
+                sync_workers()
+                _started = True
+
+@app.before_request
+def runtime_start():
+    ensure_runtime()
 
 def login_required(fn):
     @wraps(fn)
@@ -121,14 +223,16 @@ def index():
 @app.route("/register", methods=["GET", "POST"])
 def register():
     if request.method == "POST":
-        username, password = request.form.get("username","").strip(), request.form.get("password","")
-        if len(username) < 3 or len(password) < 8:
-            flash("نام کاربری حداقل ۳ و رمز عبور حداقل ۸ کاراکتر باشد.", "error")
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        if len(username) < 3 or len(username) > 40 or len(password) < 8:
+            flash("نام کاربری باید ۳ تا ۴۰ و رمز عبور حداقل ۸ کاراکتر باشد.", "error")
         else:
             try:
                 with db() as con:
                     cur = con.execute("INSERT INTO users(username,password_hash) VALUES(?,?)",
                                       (username, generate_password_hash(password)))
+                    session.clear()
                     session["user_id"], session["username"] = cur.lastrowid, username
                 return redirect(url_for("dashboard"))
             except sqlite3.IntegrityError:
@@ -138,16 +242,17 @@ def register():
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
-        username, password = request.form.get("username","").strip(), request.form.get("password","")
+        username, password = request.form.get("username", "").strip(), request.form.get("password", "")
         with db() as con:
             user = con.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
         if user and check_password_hash(user["password_hash"], password):
+            session.clear()
             session["user_id"], session["username"] = user["id"], user["username"]
             return redirect(url_for("dashboard"))
         flash("نام کاربری یا رمز عبور اشتباه است.", "error")
     return render_template("auth.html", mode="login")
 
-@app.route("/logout")
+@app.route("/logout", methods=["GET", "POST"])
 def logout():
     session.clear()
     return redirect(url_for("login"))
@@ -156,30 +261,36 @@ def logout():
 @login_required
 def dashboard():
     with db() as con:
-        bots = con.execute("SELECT id,name,enabled,created_at FROM bots WHERE user_id=? ORDER BY id DESC",
+        bots = con.execute("SELECT * FROM bots WHERE user_id=? ORDER BY id DESC",
                            (session["user_id"],)).fetchall()
-    return render_template("dashboard.html", bots=bots)
+        groups = con.execute("""SELECT g.*,b.name AS bot_name,b.enabled AS bot_enabled
+            FROM groups g JOIN bots b ON b.id=g.bot_id
+            WHERE b.user_id=? ORDER BY g.last_seen DESC""", (session["user_id"],)).fetchall()
+    return render_template("dashboard.html", bots=bots, groups=groups)
 
 @app.route("/bots/add", methods=["POST"])
 @login_required
 def add_bot():
-    name, token = request.form.get("name","ربات من").strip()[:60], request.form.get("token","").strip()
+    name = request.form.get("name", "ربات من").strip()[:60] or "ربات من"
+    token = request.form.get("token", "").strip()
     if not token:
         flash("توکن ربات را وارد کن.", "error")
         return redirect(url_for("dashboard"))
     try:
         result = api(token, "getMe", {}, timeout=12)
-        if result.get("status") != "OK":
-            flash("روبیکا توکن را تأیید نکرد. توکن را بررسی کن.", "error")
+        if not api_ok(result):
+            flash("روبیکا توکن را تأیید نکرد: " + str(result.get("description") or result.get("message") or "خطای نامشخص"), "error")
             return redirect(url_for("dashboard"))
-    except Exception:
-        flash("ارتباط با API روبیکا برقرار نشد؛ دوباره امتحان کن.", "error")
+        bot_data = result.get("data") or result.get("bot") or {}
+        if isinstance(bot_data, dict):
+            name = name or bot_data.get("name") or "ربات من"
+    except Exception as exc:
+        flash("بررسی توکن ناموفق بود: " + str(exc)[:180], "error")
         return redirect(url_for("dashboard"))
     with db() as con:
-        cur = con.execute("INSERT INTO bots(user_id,name,token,enabled) VALUES(?,?,?,0)",
-                          (session["user_id"], name or "ربات من", token))
-        bot_id = cur.lastrowid
-    flash("ربات اضافه شد. برای شروع حذف لینک، کلید فعال‌سازی را روشن کن.", "success")
+        con.execute("INSERT INTO bots(user_id,name,token) VALUES(?,?,?)",
+                    (session["user_id"], name, token))
+    flash("ربات با موفقیت اضافه شد. آن را در گروه ادمین کن و سپس روشن کن.", "success")
     return redirect(url_for("dashboard"))
 
 @app.route("/bots/<int:bot_id>/toggle", methods=["POST"])
@@ -191,13 +302,42 @@ def toggle_bot(bot_id):
         if not bot:
             return "ربات پیدا نشد.", 404
         enabled = 0 if bot["enabled"] else 1
-        con.execute("UPDATE bots SET enabled=? WHERE id=?", (enabled, bot_id))
+        con.execute("UPDATE bots SET enabled=?,last_error=NULL WHERE id=?", (enabled, bot_id))
     if enabled:
         start_worker(bot_id, bot["token"])
-        flash("حذف لینک فعال شد. ربات باید در گروه ادمین و دارای دسترسی حذف پیام باشد.", "success")
+        flash("ربات روشن شد؛ گروه‌ها پس از دریافت اولین پیام/رویداد شناسایی می‌شوند.", "success")
     else:
         stop_worker(bot_id)
-        flash("ربات متوقف شد.", "success")
+        flash("ربات خاموش شد.", "success")
+    return redirect(url_for("dashboard"))
+
+@app.route("/groups/<int:group_id>/toggle", methods=["POST"])
+@login_required
+def toggle_group(group_id):
+    with db() as con:
+        group = con.execute("""SELECT g.*,b.token,b.enabled AS bot_enabled FROM groups g
+            JOIN bots b ON b.id=g.bot_id WHERE g.id=? AND b.user_id=?""",
+            (group_id, session["user_id"])).fetchone()
+    if not group:
+        return "گروه پیدا نشد.", 404
+    if not group["bot_enabled"]:
+        flash("ابتدا خود ربات را روشن کن.", "error")
+        return redirect(url_for("dashboard"))
+    enabled = not bool(group["antilink_enabled"])
+    if enabled:
+        notice = "✅ سیستم ضد لینک DARK BOT با موفقیت فعال شد. از این لحظه ارسال لینک در این گروه ممنوع است."
+        try:
+            result = api(group["token"], "sendMessage", {"chat_id": group["chat_id"], "text": notice})
+            if not api_ok(result):
+                flash("ارسال پیام فعال‌سازی ناموفق بود: " + str(result.get("description") or result.get("message") or result), "error")
+                return redirect(url_for("dashboard"))
+        except Exception as exc:
+            flash("ارسال پیام فعال‌سازی ناموفق بود: " + str(exc)[:180], "error")
+            return redirect(url_for("dashboard"))
+    with db() as con:
+        con.execute("UPDATE groups SET antilink_enabled=?,last_error=NULL WHERE id=?",
+                    (int(enabled), group_id))
+    flash("ضد لینک برای این گروه فعال شد." if enabled else "ضد لینک این گروه خاموش شد.", "success")
     return redirect(url_for("dashboard"))
 
 @app.route("/bots/<int:bot_id>/send", methods=["GET", "POST"])
@@ -209,19 +349,34 @@ def send_message(bot_id):
     if not bot:
         return "ربات پیدا نشد.", 404
     if request.method == "POST":
-        chat_id, text = request.form.get("chat_id","").strip(), request.form.get("text","").strip()
-        if not chat_id or not text:
+        chat_id, body = request.form.get("chat_id", "").strip(), request.form.get("text", "").strip()
+        if not chat_id or not body:
             flash("شناسه گفتگو و متن پیام الزامی است.", "error")
         else:
             try:
-                result = api(bot["token"], "sendMessage", {"chat_id":chat_id,"text":text})
-                flash("پیام ارسال شد." if result.get("status")=="OK" else "ارسال ناموفق بود.", 
-                      "success" if result.get("status")=="OK" else "error")
-            except Exception:
-                flash("خطا در ارتباط با روبیکا.", "error")
+                result = api(bot["token"], "sendMessage", {"chat_id": chat_id, "text": body})
+                flash("پیام ارسال شد." if api_ok(result) else "ارسال ناموفق: " + str(result), 
+                      "success" if api_ok(result) else "error")
+            except Exception as exc:
+                flash("خطا در ارسال: " + str(exc)[:180], "error")
     return render_template("send.html", bot=bot)
 
+@app.route("/bots/<int:bot_id>/delete", methods=["POST"])
+@login_required
+def delete_bot(bot_id):
+    with db() as con:
+        cur = con.execute("DELETE FROM bots WHERE id=? AND user_id=?", (bot_id, session["user_id"]))
+        if not cur.rowcount:
+            return "ربات پیدا نشد.", 404
+    stop_worker(bot_id)
+    flash("ربات و گروه‌های ثبت‌شده‌اش حذف شدند.", "success")
+    return redirect(url_for("dashboard"))
+
+@app.route("/health")
+def health():
+    return {"ok": True, "service": "DARK BOT"}
+
+init_db()
 if __name__ == "__main__":
-    init_db()
-    sync_workers()
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT",5000)), debug=False)
+    ensure_runtime()
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=False)
