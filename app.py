@@ -192,15 +192,22 @@ def worker_loop(bot_id, token, stop_event):
                 stop_event.wait(6)
                 continue
             updates, next_offset = extract_updates(result)
+            if updates:
+                log.info("getUpdates received %d update(s) for bot %s", len(updates), bot_id)
             for item in updates:
                 update, msg, chat_id = parse_update(item)
+                update_type = update.get("type", "unknown") if isinstance(update, dict) else "invalid"
+                log.info("Incoming update bot=%s type=%s chat_id=%s has_message=%s",
+                         bot_id, update_type, chat_id or "-", bool(msg))
                 if msg and chat_id:
                     try:
                         process_message(bot_id, token, update, msg, chat_id)
                     except Exception:
                         log.exception("Update processing failed")
                 else:
-                    log.debug("Ignored unsupported update: %s", item)
+                    log.warning("Ignored unsupported update bot=%s type=%s keys=%s",
+                                bot_id, update_type,
+                                list(update.keys()) if isinstance(update, dict) else type(item).__name__)
             with db() as con:
                 con.execute("UPDATE bots SET last_seen=CURRENT_TIMESTAMP,last_error=NULL WHERE id=?", (bot_id,))
             if next_offset:
