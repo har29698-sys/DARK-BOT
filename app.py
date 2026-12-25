@@ -4,7 +4,7 @@ from flask import Flask, render_template, request, redirect, url_for, session, f
 from werkzeug.security import generate_password_hash, check_password_hash
 import requests
 
-VERSION = "3.0"
+VERSION = "3.1"
 API = "https://botapi.rubika.ir/v3/{}/{}"
 DB = os.environ.get("DARKBOT_DB", "darkbot.db")
 APP_SECRET = os.environ.get("DARKBOT_SECRET")
@@ -49,12 +49,13 @@ def init_db():
         con.execute("""CREATE TABLE IF NOT EXISTS groups(
             id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
             chat_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', chat_type TEXT DEFAULT '',
-            antilink_enabled INTEGER NOT NULL DEFAULT 0, last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            antilink_enabled INTEGER NOT NULL DEFAULT 0, auto_reply_enabled INTEGER NOT NULL DEFAULT 0,
+            last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             deleted_count INTEGER NOT NULL DEFAULT 0, last_error TEXT,
             UNIQUE(bot_id, chat_id))""")
         for table, additions in {
             "bots": [("last_error", "TEXT"), ("last_seen", "TIMESTAMP"), ("offset_id", "TEXT")],
-            "groups": [("chat_type", "TEXT DEFAULT ''"), ("deleted_count", "INTEGER NOT NULL DEFAULT 0"),
+            "groups": [("chat_type", "TEXT DEFAULT ''"), ("auto_reply_enabled", "INTEGER NOT NULL DEFAULT 0"), ("deleted_count", "INTEGER NOT NULL DEFAULT 0"),
                        ("last_error", "TEXT"), ("last_seen", "TIMESTAMP")],
         }.items():
             cols = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
@@ -159,11 +160,32 @@ def process_message(bot_id, token, update, msg, chat_id):
     if not chat_id:
         return
     category = discover_group(bot_id, token, chat_id, update, msg)
-    # Private chats and channels are tracked separately and are never moderated.
-    if category != "group":
-        return
     message_id = msg.get("message_id")
     text = msg.get("text") or msg.get("caption") or ""
+
+    # Private-chat auto replies are independently enabled for each user conversation.
+    if category == "private":
+        with db() as con:
+            chat = con.execute(
+                "SELECT auto_reply_enabled FROM groups WHERE bot_id=? AND chat_id=?",
+                (bot_id, chat_id)).fetchone()
+        if chat and chat["auto_reply_enabled"] and text and re.search(r"(سلام|درود)", str(text), re.IGNORECASE):
+            try:
+                result = api(token, "sendMessage", {"chat_id": chat_id, "text": "سلام! خوبی؟"})
+                if not api_ok(result):
+                    error = result.get("description") or result.get("message") or str(result)
+                    set_group_error(bot_id, chat_id, error)
+                    log.warning("Auto reply failed bot=%s chat=%s: %s", bot_id, chat_id, error)
+                else:
+                    log.info("Auto reply sent bot=%s chat=%s", bot_id, chat_id)
+            except Exception as exc:
+                set_group_error(bot_id, chat_id, exc)
+                log.exception("Auto reply request failed")
+        return
+
+    # Channels are tracked but are not moderated or auto-replied to.
+    if category != "group":
+        return
     with db() as con:
         group = con.execute("SELECT antilink_enabled FROM groups WHERE bot_id=? AND chat_id=?",
                             (bot_id, chat_id)).fetchone()
@@ -404,6 +426,26 @@ def toggle_group(group_id):
                     (int(enabled), group_id))
     flash("ضد لینک برای این گروه فعال شد." if enabled else "ضد لینک این گروه خاموش شد.", "success")
     return redirect(url_for("dashboard"))
+
+@app.route("/chats/<int:chat_id>/auto-reply/toggle", methods=["POST"])
+@login_required
+def toggle_auto_reply(chat_id):
+    with db() as con:
+        chat = con.execute("""SELECT g.*,b.enabled AS bot_enabled FROM groups g
+            JOIN bots b ON b.id=g.bot_id
+            WHERE g.id=? AND b.user_id=? AND LOWER(g.chat_type) IN ('user','bot','private')""",
+            (chat_id, session["user_id"])).fetchone()
+        if not chat:
+            return "گفتگوی خصوصی پیدا نشد.", 404
+        if not chat["bot_enabled"]:
+            flash("ابتدا خود ربات را روشن کن.", "error")
+            return redirect(url_for("dashboard"))
+        enabled = not bool(chat["auto_reply_enabled"])
+        con.execute("UPDATE groups SET auto_reply_enabled=?,last_error=NULL WHERE id=?",
+                    (int(enabled), chat_id))
+    flash("پاسخ‌گویی خودکار فعال شد." if enabled else "پاسخ‌گویی خودکار خاموش شد.", "success")
+    return redirect(url_for("dashboard"))
+
 
 @app.route("/groups/<int:group_id>/leave", methods=["POST"])
 @login_required
