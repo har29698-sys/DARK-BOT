@@ -296,8 +296,13 @@ def dashboard():
                            (session["user_id"],)).fetchall()
         groups = con.execute("""SELECT g.*,b.name AS bot_name,b.enabled AS bot_enabled
             FROM groups g JOIN bots b ON b.id=g.bot_id
-            WHERE b.user_id=? ORDER BY g.last_seen DESC""", (session["user_id"],)).fetchall()
-    return render_template("dashboard.html", bots=bots, groups=groups)
+            WHERE b.user_id=? AND LOWER(g.chat_type)='group'
+            ORDER BY g.last_seen DESC""", (session["user_id"],)).fetchall()
+        private_chats = con.execute("""SELECT g.*,b.name AS bot_name,b.enabled AS bot_enabled
+            FROM groups g JOIN bots b ON b.id=g.bot_id
+            WHERE b.user_id=? AND LOWER(g.chat_type) IN ('user','bot','private')
+            ORDER BY g.last_seen DESC""", (session["user_id"],)).fetchall()
+    return render_template("dashboard.html", bots=bots, groups=groups, private_chats=private_chats)
 
 @app.route("/bots/add", methods=["POST"])
 @login_required
