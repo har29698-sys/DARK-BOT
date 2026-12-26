@@ -338,30 +338,51 @@ def process_message(bot_id, token, update, msg, chat_id):
     if not chat_id:
         return
     category = discover_group(bot_id, token, chat_id, update, msg)
-    # Some Rubika updates expose a new member as a service message instead of EventData.
+    # Rubika member join/leave notifications arrive as service messages whose
+    # event_data.type is AddedGroupMembers, JoinedGroupByLink, or LeaveGroup.
     if category == "group":
+        event_sources = [x for x in (msg.get("event_data"), update.get("event_data")) if isinstance(x, dict)]
+        event_types = [str(x.get("type") or "").strip() for x in event_sources]
+        join_event = any(x in ("AddedGroupMembers", "JoinedGroupByLink") for x in event_types)
+        leave_event = "LeaveGroup" in event_types
         members = []
-        for key in ("new_chat_members", "new_members", "added_members", "new_chat_member", "new_member"):
-            value = msg.get(key)
-            if isinstance(value, dict): members.append(value)
-            elif isinstance(value, list): members.extend(x for x in value if isinstance(x, dict))
-        if members:
+        for src in [msg, update] + event_sources:
+            if not isinstance(src, dict): continue
+            for key in ("new_chat_members", "new_members", "added_members", "members", "users",
+                        "new_chat_member", "new_member", "joined_user", "added_user", "member", "user"):
+                value = src.get(key)
+                if isinstance(value, dict): members.append(value)
+                elif isinstance(value, list): members.extend(x if isinstance(x, dict) else {"user_id": x} for x in value if x)
+        # Some join-by-link service events contain no member object; still send the configured welcome.
+        if join_event and not members:
+            actor = msg.get("sender_id") or msg.get("user_id") or msg.get("author_id")
+            author = msg.get("author_object") or msg.get("sender") or msg.get("author") or {}
+            if isinstance(author, dict):
+                actor = actor or author.get("user_id") or author.get("id") or author.get("user_guid")
+                actor_name = author.get("first_name") or author.get("name") or author.get("username")
+            else: actor_name = ""
+            members = [{"user_id": actor, "name": actor_name or "دوست جدید"}]
+        if join_event or leave_event:
             with db() as con:
-                welcome = con.execute("SELECT welcome_enabled,welcome_text FROM groups WHERE bot_id=? AND chat_id=?",
+                welcome = con.execute("SELECT welcome_enabled,welcome_text,goodbye_enabled,goodbye_text FROM groups WHERE bot_id=? AND chat_id=?",
                                       (bot_id,chat_id)).fetchone()
-            if welcome and welcome["welcome_enabled"]:
-                template = welcome["welcome_text"] or "سلام {name}، به گروه خوش اومدی 🌹"
+            if welcome:
                 for member in members:
                     first = str(member.get("first_name") or member.get("name") or "").strip()
                     last = str(member.get("last_name") or "").strip()
                     name = (first + " " + last).strip() or str(member.get("username") or member.get("user_id") or "دوست جدید")
+                    if join_event and welcome["welcome_enabled"]:
+                        template = welcome["welcome_text"] or "سلام {name}، به گروه خوش اومدی 🌹"
+                    elif leave_event and welcome["goodbye_enabled"]:
+                        template = welcome["goodbye_text"] or "{name} از گروه خارج شد."
+                    else: continue
                     try:
-                        result = api(token,"sendMessage",{"chat_id":chat_id,"text":template.replace("{name}",name).replace("{username}",name)})
-                        if not api_ok(result): set_group_error(bot_id,chat_id,result.get("description") or result.get("message") or str(result))
+                        result = api(token,"sendMessage",{"chat_id":chat_id,"text":template.replace("{name}",name).replace("{username}",str(member.get("username") or name))})
+                        if not api_ok(result):
+                            set_group_error(bot_id,chat_id,result.get("description") or result.get("message") or str(result))
                     except Exception as exc:
                         set_group_error(bot_id,chat_id,exc)
-                        log.exception("Welcome service-message failed")
-
+                        log.exception("Group member event message failed type=%s", event_types)
     message_id = msg.get("message_id")
     text = msg.get("text") or msg.get("caption") or ""
 
