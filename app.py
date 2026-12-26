@@ -1,4 +1,4 @@
-import os, re, time, sqlite3, threading, logging
+import os, re, time, sqlite3, threading, logging, shutil
 from datetime import date
 from functools import wraps
 from flask import Flask, render_template, request, redirect, url_for, session, flash
@@ -7,7 +7,11 @@ import requests
 
 VERSION = "3.3"
 API = "https://botapi.rubika.ir/v3/{}/{}"
-DB = os.environ.get("DARKBOT_DB", "darkbot.db")
+VOLUME_PATH = os.environ.get("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
+DB = os.environ.get("DARKBOT_DB") or (os.path.join(VOLUME_PATH, "darkbot.db") if VOLUME_PATH else "darkbot.db")
+if VOLUME_PATH and os.path.abspath(DB) != os.path.abspath("darkbot.db") and not os.path.exists(DB) and os.path.exists("darkbot.db"):
+    os.makedirs(os.path.dirname(os.path.abspath(DB)), exist_ok=True)
+    shutil.copy2("darkbot.db", DB)
 APP_SECRET = os.environ.get("DARKBOT_SECRET")
 if not APP_SECRET:
     APP_SECRET = "dev-only-change-this-secret"
@@ -445,7 +449,7 @@ def dashboard():
             FROM groups g JOIN bots b ON b.id=g.bot_id
             WHERE b.user_id=? AND LOWER(g.chat_type) IN ('user','bot','private')
             ORDER BY g.last_seen DESC""", (session["user_id"],)).fetchall()
-    return render_template("dashboard.html", bots=bots, groups=groups, private_chats=private_chats, keywords=keywords, account=account, days_left=subscription_days(account), account_allowed=account_allowed(account))
+    return render_template("dashboard.html", bots=bots, groups=groups, private_chats=private_chats, account=account, days_left=subscription_days(account), account_allowed=account_allowed(account))
 
 @app.route("/bots/add", methods=["POST"])
 @login_required
@@ -472,6 +476,16 @@ def add_bot():
     flash("ربات با موفقیت اضافه شد. آن را در گروه ادمین کن و سپس روشن کن.", "success")
     return redirect(url_for("dashboard"))
 
+@app.route("/keywords")
+@login_required
+def keywords_page():
+    with db() as con:
+        bots=con.execute("SELECT * FROM bots WHERE user_id=? ORDER BY id DESC",(session["user_id"],)).fetchall()
+        keywords=con.execute("""SELECT k.*,b.name AS bot_name FROM bot_keywords k
+            JOIN bots b ON b.id=k.bot_id WHERE b.user_id=? ORDER BY k.id DESC""",
+            (session["user_id"],)).fetchall()
+    return render_template("keywords.html",bots=bots,keywords=keywords)
+
 @app.route("/bots/<int:bot_id>/keywords/add", methods=["POST"])
 @login_required
 def add_keyword(bot_id):
@@ -480,17 +494,14 @@ def add_keyword(bot_id):
     with db() as con:
         bot=con.execute("SELECT id FROM bots WHERE id=? AND user_id=?",(bot_id,session["user_id"])).fetchone()
         if not bot: return "ربات پیدا نشد.",404
-        if not trigger or not reply:
-            flash("کلمه و پاسخ را وارد کن.","error")
-        elif trigger.casefold()=="مالک":
-            flash("کلمه «مالک» رزرو شده و قابل تغییر نیست.","error")
+        if not trigger or not reply: flash("کلمه و پاسخ را وارد کن.","error")
+        elif trigger.casefold()=="مالک": flash("کلمه «مالک» رزرو شده و قابل تغییر نیست.","error")
         else:
             try:
                 con.execute("INSERT INTO bot_keywords(bot_id,trigger_word,reply_text) VALUES(?,?,?)",(bot_id,trigger,reply))
                 flash("کلمه و پاسخ ذخیره شد.","success")
-            except sqlite3.IntegrityError:
-                flash("این کلمه قبلاً برای این ربات ثبت شده است.","error")
-    return redirect(url_for("dashboard"))
+            except sqlite3.IntegrityError: flash("این کلمه قبلاً برای این ربات ثبت شده است.","error")
+    return redirect(url_for("keywords_page"))
 
 @app.route("/bots/<int:bot_id>/keywords/<int:keyword_id>/delete", methods=["POST"])
 @login_required
@@ -499,7 +510,7 @@ def delete_keyword(bot_id,keyword_id):
         cur=con.execute("DELETE FROM bot_keywords WHERE id=? AND bot_id=? AND bot_id IN (SELECT id FROM bots WHERE user_id=?)",(keyword_id,bot_id,session["user_id"]))
         if not cur.rowcount: return "کلمه پیدا نشد.",404
     flash("کلمه حذف شد.","success")
-    return redirect(url_for("dashboard"))
+    return redirect(url_for("keywords_page"))
 
 @app.route("/bots/<int:bot_id>/toggle", methods=["POST"])
 @login_required
