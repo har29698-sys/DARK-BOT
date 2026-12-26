@@ -434,6 +434,9 @@ def register():
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    # A login page must always be shown as a logged-out page.
+    if request.method == "GET":
+        session.clear()
     if request.method == "POST":
         username, password = request.form.get("username", "").strip(), request.form.get("password", "")
         with db() as con:
