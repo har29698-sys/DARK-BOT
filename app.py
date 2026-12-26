@@ -438,7 +438,7 @@ def process_message(bot_id, token, update, msg, chat_id):
             remove_message("سکوت موقت")
             return
         if group["flood_enabled"] and stat and stat["burst_count"]>=5:
-            remove_message("ارسال پیام‌های پیاپی",warn=True)
+            remove_message("ارسال پیام‌های پیاپی",warn=bool(group["warning_enabled"]))
             return
     if group["lock_enabled"]:
         from datetime import datetime
