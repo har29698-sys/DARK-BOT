@@ -61,6 +61,9 @@ def init_db():
         con.execute("""CREATE TABLE IF NOT EXISTS bot_keywords(
             id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
             trigger_word TEXT NOT NULL, reply_text TEXT NOT NULL, UNIQUE(bot_id,trigger_word))""")
+        con.execute("""CREATE TABLE IF NOT EXISTS blocked_chats(
+            bot_id INTEGER NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+            chat_id TEXT NOT NULL, PRIMARY KEY(bot_id,chat_id))""")
         con.execute("""CREATE TABLE IF NOT EXISTS groups(
             id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
             chat_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', chat_type TEXT DEFAULT '',
@@ -580,6 +583,14 @@ def process_message(bot_id, token, update, msg, chat_id):
         set_group_error(bot_id, chat_id, exc)
         log.exception("deleteMessage request failed")
 
+def is_blocked(bot_id, chat_id, update):
+    """Deleted groups stay ignored until the bot is added to them again."""
+    with db() as con:
+        if (update.get("event_data") or {}).get("type") == "BotJoined":
+            con.execute("DELETE FROM blocked_chats WHERE bot_id=? AND chat_id=?", (bot_id, chat_id))
+        return con.execute("SELECT 1 FROM blocked_chats WHERE bot_id=? AND chat_id=?",
+                           (bot_id, chat_id)).fetchone() is not None
+
 def worker_loop(bot_id, token, stop_event):
     with db() as con:
         row = con.execute("SELECT offset_id FROM bots WHERE id=?", (bot_id,)).fetchone()
@@ -609,6 +620,8 @@ def worker_loop(bot_id, token, stop_event):
                 update_type = update.get("type", "unknown") if isinstance(update, dict) else "invalid"
                 log.info("Incoming update bot=%s type=%s chat_id=%s has_message=%s",
                          bot_id, update_type, chat_id or "-", bool(msg))
+                if chat_id and is_blocked(bot_id, chat_id, update):
+                    continue
                 if chat_id and (msg or update_type == "EventData"):
                     try:
                         if msg:
@@ -1195,38 +1208,27 @@ def chat_view(chat_id):
 {% for key,label in [('flood_enabled','ضد فلود'),('number_filter_enabled','جلوگیری از ارسال شماره'),('mention_filter_enabled','جلوگیری از منشن'),('warning_enabled','ثبت اخطار و سکوت موقت'),('goodbye_enabled','پیام خداحافظی'),('points_enabled','امتیازدهی اعضا'),('lock_enabled','قفل زمان‌بندی‌شده')] %}
 <div class="featureline"><label>{{label}}</label><select name="{{key}}"><option value="0" {{'selected' if not chat[key] else ''}}>خاموش</option><option value="1" {{'selected' if chat[key] else ''}}>روشن</option></select></div>{% endfor %}
 <label>ساعت شروع قفل</label><input name="lock_start" type="time" value="{{chat.lock_start or '23:00'}}"><label>ساعت پایان قفل</label><input name="lock_end" type="time" value="{{chat.lock_end or '07:00'}}"><label>متن خداحافظی (از {name} برای نام استفاده کن)</label><textarea name="goodbye_text" rows="2">{{chat.goodbye_text or '{name} از گروه خارج شد.'}}</textarea><button class="btn primary">ذخیره تنظیمات</button></form><a class="btn ghost" href="/groups/{{chat.id}}/stats">مشاهده آمار گروه</a></div>{% endif %}
-{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">MANUAL MODERATION</div><h2>اخطار و سکوت دستی اعضا</h2><p>شناسه کاربری عضو را وارد کن. سکوت با حذف پیام‌های ارسالی تا پایان زمان تعیین‌شده اجرا می‌شود.</p><form method="post" action="/groups/{{chat.id}}/moderate"><label>شناسه کاربری عضو</label><input name="target_id" required maxlength="150" placeholder="شناسه کاربری روبیکا"><label>نام نمایشی (اختیاری)</label><input name="display_name" maxlength="100" placeholder="نام عضو"><label>مدت سکوت به دقیقه</label><input name="duration_minutes" type="number" min="1" max="43200" value="10"><div class="featureline"><button class="btn primary" name="action" value="warn">ثبت یک اخطار</button><button class="btn danger" name="action" value="mute">اعمال سکوت موقت</button><button class="btn ghost" name="action" value="unmute">رفع سکوت</button></div></form><small>مدت مجاز: ۱ دقیقه تا ۳۰ روز.</small></div>{% endif %}{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">DANGER ZONE</div><h2>خروج ربات از گروه</h2><p>با این کار ربات از گروه خارج می‌شود و دیگر پیام‌های آن گروه را دریافت نمی‌کند. تنظیمات ثبت‌شده این گروه نیز از پنل حذف می‌شود.</p><form method="post" action="/groups/{{chat.id}}/leave" onsubmit="return confirm('مطمئنی ربات از این گروه خارج شود؟')"><button class="btn danger" {{'disabled' if not chat.bot_enabled else ''}}>ترک کردن گروه</button></form></div>{% endif %}
+{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">MANUAL MODERATION</div><h2>اخطار و سکوت دستی اعضا</h2><p>شناسه کاربری عضو را وارد کن. سکوت با حذف پیام‌های ارسالی تا پایان زمان تعیین‌شده اجرا می‌شود.</p><form method="post" action="/groups/{{chat.id}}/moderate"><label>شناسه کاربری عضو</label><input name="target_id" required maxlength="150" placeholder="شناسه کاربری روبیکا"><label>نام نمایشی (اختیاری)</label><input name="display_name" maxlength="100" placeholder="نام عضو"><label>مدت سکوت به دقیقه</label><input name="duration_minutes" type="number" min="1" max="43200" value="10"><div class="featureline"><button class="btn primary" name="action" value="warn">ثبت یک اخطار</button><button class="btn danger" name="action" value="mute">اعمال سکوت موقت</button><button class="btn ghost" name="action" value="unmute">رفع سکوت</button></div></form><small>مدت مجاز: ۱ دقیقه تا ۳۰ روز.</small></div>{% endif %}{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">DANGER ZONE</div><h2>حذف گروه</h2><p>گروه و تنظیماتش از پنل حذف می‌شود و ربات دیگر در آن فعالیتی نمی‌کند. ربات عضو گروه می‌ماند؛ برای فعال‌سازی دوباره، آن را از گروه حذف و دوباره اضافه کنید.</p><form method="post" action="/groups/{{chat.id}}/remove" onsubmit="return confirm('گروه حذف شود؟')"><button class="btn danger">حذف گروه</button></form></div>{% endif %}
 {% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">GROUP OWNER</div><h2>اطلاعات مالک گروه</h2><p>روبیکا شناسه سازنده گروه را در پاسخ استاندارد getChat تضمین نمی‌کند؛ برای اینکه فرمان «مالک» دقیق جواب بدهد، اطلاعات مالک را یک‌بار اینجا ثبت کن.</p><form method="post"><label>نام مالک</label><input name="owner_name" value="{{chat.owner_name or ''}}" placeholder="نام نمایشی مالک"><label>شناسه کاربری (اختیاری)</label><input name="owner_id" value="{{chat.owner_id or ''}}" placeholder="شناسه عددی/متنی"><label>آیدی روبیکا (بدون @)</label><input name="owner_username" value="{{chat.owner_username or ''}}" placeholder="username"><button class="btn primary">ذخیره اطلاعات مالک</button></form></div>{% endif %}
 {% endblock %}"""
     return render_template_string(page,chat=chat)
 
-@app.route("/groups/<int:chat_id>/leave", methods=["POST"])
+@app.route("/groups/<int:chat_id>/remove", methods=["POST"])
 @login_required
-def leave_group(chat_id):
+def remove_group(chat_id):
     with db() as con:
-        chat=con.execute("""SELECT g.id,g.chat_id,g.chat_type,g.bot_id,b.token
-          FROM groups g JOIN bots b ON b.id=g.bot_id
-          WHERE g.id=? AND b.user_id=?""",(chat_id,session["user_id"])).fetchone()
+        chat=con.execute("""SELECT g.id,g.chat_id,g.chat_type,g.bot_id
+            FROM groups g JOIN bots b ON b.id=g.bot_id
+            WHERE g.id=? AND b.user_id=?""",(chat_id,session["user_id"])).fetchone()
     if not chat: return "گروه پیدا نشد",404
     if str(chat["chat_type"]).lower() != "group":
-        flash("ترک کردن فقط برای گروه‌ها فعال است.","error")
+        flash("حذف فقط برای گروه‌ها فعال است.","error")
         return redirect(url_for("chat_view",chat_id=chat_id))
-    try:
-        result=api(chat["token"],"leaveChat",{"chat_id":chat["chat_id"]},timeout=20)
-        if not api_ok(result):
-            error=result.get("description") or result.get("message") or str(result)
-            set_group_error(chat["bot_id"],chat["chat_id"],error)
-            flash("خروج ربات انجام نشد: "+str(error)[:180],"error")
-            return redirect(url_for("chat_view",chat_id=chat_id))
-        with db() as con:
-            con.execute("DELETE FROM groups WHERE id=? AND bot_id=?",(chat_id,chat["bot_id"]))
-        flash("ربات با موفقیت از گروه خارج شد.","success")
-        return redirect(url_for("bot_view",bot_id=chat["bot_id"]))
-    except Exception as exc:
-        set_group_error(chat["bot_id"],chat["chat_id"],exc)
-        log.exception("Bot leave group failed")
-        flash("خطا در خروج ربات از گروه: "+str(exc)[:180],"error")
-        return redirect(url_for("chat_view",chat_id=chat_id))
+    with db() as con:
+        con.execute("INSERT OR IGNORE INTO blocked_chats(bot_id,chat_id) VALUES(?,?)",(chat["bot_id"],chat["chat_id"]))
+        con.execute("DELETE FROM groups WHERE id=?",(chat_id,))
+    flash("گروه حذف شد و ربات دیگر در آن فعالیت نمی‌کند.","success")
+    return redirect(url_for("bot_view",bot_id=chat["bot_id"]))
 
 @app.route("/messages")
 @login_required
