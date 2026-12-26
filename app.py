@@ -200,6 +200,12 @@ def process_message(bot_id, token, update, msg, chat_id):
         owner_id = ""
         owner_username = ""
         if category == "group":
+            with db() as con:
+                saved_owner = con.execute("SELECT owner_id,owner_name,owner_username FROM groups WHERE bot_id=? AND chat_id=?",(bot_id,chat_id)).fetchone()
+            if saved_owner:
+                owner_id = saved_owner["owner_id"] or ""
+                owner_name = saved_owner["owner_name"] or ""
+                owner_username = saved_owner["owner_username"] or ""
             try:
                 info = api(token, "getChat", {"chat_id": chat_id}, timeout=10)
                 data = info.get("data") or {}
@@ -231,7 +237,7 @@ def process_message(bot_id, token, update, msg, chat_id):
                 log.warning("Could not identify group owner for %s: %s", chat_id, exc)
         response = "مالک ربات : Aryanhaa@"
         if category == "group":
-            response += "\nمالک گروه : " + (owner_name or "شناسایی نشد")
+            response += "\nمالک گروه : " + (owner_name or owner_username or owner_id or "شناسایی نشد")
             if owner_username:
                 response += " · https://rubika.ir/" + owner_username.lstrip("@")
         payload = {"chat_id": chat_id, "text": response}
@@ -800,7 +806,7 @@ def messages_page():
     with db() as con:
         chats=con.execute("""SELECT g.*,b.name AS bot_name,b.enabled AS bot_enabled,b.id AS bot_id
           FROM groups g JOIN bots b ON b.id=g.bot_id WHERE b.user_id=? AND
-          (LOWER(g.chat_type)='group' if 0 else 1) ORDER BY g.last_seen DESC""",(session["user_id"],)).fetchall()
+          1=1 ORDER BY g.last_seen DESC""",(session["user_id"],)).fetchall()
     chats=[c for c in chats if (str(c["chat_type"]).lower()=="group") == (kind=="group")]
     page="""{% extends 'base.html' %}{% block content %}
 <div class="pagehead"><div><div class="eyebrow">MESSAGE CENTER</div><h1>ارسال <em>پیام</em></h1><p>مخاطب را انتخاب کن و پیام را از طرف ربات بفرست.</p></div><a class="btn ghost" href="/dashboard">داشبورد</a></div>
