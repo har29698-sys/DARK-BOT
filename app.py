@@ -23,6 +23,9 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                   MAX_CONTENT_LENGTH=2 * 1024 * 1024)
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
 log = logging.getLogger("darkbot")
+log.info("Database path: %s | Railway volume: %s", os.path.abspath(DB), bool(VOLUME_PATH))
+if not VOLUME_PATH:
+    log.warning("No Railway Volume detected. SQLite data may be lost after redeploy/restart.")
 
 LINK_RE = re.compile(r"""(?ix)
     (?:https?://|ftp://|www\.)[^\s<>()]+
@@ -36,9 +39,12 @@ workers, workers_lock = {}, threading.RLock()
 _started = False
 
 def db():
-    con = sqlite3.connect(DB, timeout=25)
+    con = sqlite3.connect(DB, timeout=30)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
+    con.execute("PRAGMA busy_timeout=30000")
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA synchronous=NORMAL")
     return con
 
 def init_db():
@@ -441,17 +447,44 @@ def login():
         username, password = request.form.get("username", "").strip(), request.form.get("password", "")
         with db() as con:
             user = con.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
-        if user and user["is_active"] and check_password_hash(user["password_hash"], password):
+        if not user:
+            flash("این نام کاربری وجود ندارد. برای ساخت یا فعال‌سازی حساب با پشتیبانی پیام بده.", "error")
+        elif not check_password_hash(user["password_hash"], password):
+            flash("رمز عبور اشتباه است.", "error")
+        elif not user["is_active"]:
+            return redirect(url_for("support", reason="disabled"))
+        elif subscription_days(user) is not None and subscription_days(user) < 0:
+            return redirect(url_for("support", reason="expired"))
+        else:
             session.clear()
             session["user_id"], session["username"], session["is_admin"] = user["id"], user["username"], bool(user["is_admin"])
             return redirect(url_for("dashboard"))
-        flash("نام کاربری یا رمز عبور اشتباه است.", "error")
     return render_template("auth.html", mode="login")
 
 @app.route("/logout", methods=["GET", "POST"])
 def logout():
     session.clear()
     return redirect(url_for("login"))
+
+@app.route("/support")
+def support():
+    reason = request.args.get("reason", "")
+    messages = {
+        "expired": "اشتراک این حساب به پایان رسیده است.",
+        "disabled": "این حساب توسط مدیر غیرفعال شده است.",
+        "missing": "برای استفاده از پنل، ابتدا باید حساب کاربری برای شما ساخته و فعال شود."
+    }
+    message = messages.get(reason, "برای هرگونه سؤال، خرید اشتراک یا فعال‌سازی حساب با پشتیبانی در ارتباط باشید.")
+    page = """{% extends 'base.html' %}{% block content %}
+    <section class="auth card">
+      <div class="eyebrow">DARK BOT SUPPORT</div>
+      <h1>پشتیبانی پیام بدین</h1>
+      <p>برای هرگونه سؤال، خرید اشتراک یا فعال‌سازی اکانت به پشتیبانی پیام بدین.</p>
+      <div class="alert error">{{message}}</div>
+      <a class="btn primary" href="https://rubika.ir/Aryanhaa" target="_blank" rel="noopener">پیام به پشتیبانی در روبیکا</a>
+      <p class="switch"><a href="/login">بازگشت به صفحه ورود</a></p>
+    </section>{% endblock %}"""
+    return render_template_string(page, message=message)
 
 @app.route("/dashboard")
 @login_required
@@ -826,7 +859,7 @@ def profile_page():
     days=subscription_days(account)
     page="""{% extends 'base.html' %}{% block content %}
 <div class="pagehead"><div><div class="eyebrow">MY PROFILE</div><h1>پروفایل <em>من</em></h1><p>وضعیت حساب و اشتراک شما</p></div><a class="btn ghost" href="/dashboard">داشبورد</a></div>
-<div class="profilehero"><div class="eyebrow">SUBSCRIPTION STATUS</div><div class="count">{{'∞' if days is none else (days if days>=0 else 0)}}</div><h2>{{'روز تا پایان اشتراک' if days is not none else 'اشتراک بدون تاریخ پایان'}}</h2><div class="progress"><i style="width:{{100 if days is none else (0 if days<0 else (100 if days>30 else (days/30*100)))}}%"></i></div><p>{{'پایان اشتراک: ' ~ account.subscription_end if account.subscription_end else 'تاریخ انقضا تعیین نشده است'}}</p><span class="pill {{'on' if account_allowed else 'off'}}">{{'حساب فعال' if account_allowed else 'اشتراک منقضی یا حساب غیرفعال'}}</span></div>
+<div class="profilehero"><div class="eyebrow">SUBSCRIPTION STATUS</div><div class="count">{{'∞' if days is none else (days if days>=0 else 0)}}</div><h2>{{'روز تا پایان اشتراک' if days is not none else 'اشتراک بدون تاریخ پایان'}}</h2><div class="progress"><i style="width:{{100 if days is none else (0 if days<0 else (100 if days>30 else (days/30*100)))}}%"></i></div><p>{{'پایان اشتراک: ' ~ account.subscription_end if account.subscription_end else 'تاریخ انقضا تعیین نشده است'}}</p><a class="btn primary" href="https://rubika.ir/Aryanhaa" target="_blank" rel="noopener">افزایش اشتراک</a><span class="pill {{'on' if account_allowed else 'off'}}">{{'حساب فعال' if account_allowed else 'اشتراک منقضی یا حساب غیرفعال'}}</span></div>
 <div class="panel"><div class="eyebrow">MY BOTS</div><h2>ربات‌های من</h2>{% for b in bots %}<a class="chatrow" href="/bots/{{b.id}}/view"><span class="chaticon">✦</span><span class="grow"><b>{{b.name}}</b><small>{{'فعال' if b.enabled else 'خاموش'}}</small></span><span class="arrow">←</span></a>{% else %}<div class="empty">رباتی ثبت نشده.</div>{% endfor %}</div>{% endblock %}"""
     return render_template_string(page,account=account,days=days,account_allowed=account_allowed(account),bots=bots)
 
