@@ -66,6 +66,11 @@ def init_db():
             chat_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', chat_type TEXT DEFAULT '',
             antilink_enabled INTEGER NOT NULL DEFAULT 0, auto_reply_enabled INTEGER NOT NULL DEFAULT 0,
             welcome_enabled INTEGER NOT NULL DEFAULT 0, welcome_text TEXT NOT NULL DEFAULT 'سلام {name}، به گروه خوش اومدی 🌹',
+            goodbye_enabled INTEGER NOT NULL DEFAULT 0, goodbye_text TEXT NOT NULL DEFAULT '{name} از گروه خارج شد.',
+            flood_enabled INTEGER NOT NULL DEFAULT 0, number_filter_enabled INTEGER NOT NULL DEFAULT 0,
+            mention_filter_enabled INTEGER NOT NULL DEFAULT 0, warning_enabled INTEGER NOT NULL DEFAULT 0,
+            warning_limit INTEGER NOT NULL DEFAULT 3, points_enabled INTEGER NOT NULL DEFAULT 0,
+            lock_enabled INTEGER NOT NULL DEFAULT 0, lock_start TEXT DEFAULT '23:00', lock_end TEXT DEFAULT '07:00',
             last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             deleted_count INTEGER NOT NULL DEFAULT 0, last_error TEXT,
             UNIQUE(bot_id, chat_id))""")
@@ -85,7 +90,13 @@ def init_db():
         else: log.warning("Set ADMIN_USERNAME and ADMIN_PASSWORD in Railway.")
         for table, additions in {
             "bots": [("last_error", "TEXT"), ("last_seen", "TIMESTAMP"), ("offset_id", "TEXT")],
-            "groups": [("chat_type", "TEXT DEFAULT ''"), ("auto_reply_enabled", "INTEGER NOT NULL DEFAULT 0"), ("welcome_enabled", "INTEGER NOT NULL DEFAULT 0"), ("welcome_text", "TEXT NOT NULL DEFAULT 'سلام {name}، به گروه خوش اومدی 🌹'"), ("deleted_count", "INTEGER NOT NULL DEFAULT 0"),
+            "groups": [("chat_type", "TEXT DEFAULT ''"), ("auto_reply_enabled", "INTEGER NOT NULL DEFAULT 0"), ("welcome_enabled", "INTEGER NOT NULL DEFAULT 0"), ("welcome_text", "TEXT NOT NULL DEFAULT 'سلام {name}، به گروه خوش اومدی 🌹'"),
+                       ("goodbye_enabled","INTEGER NOT NULL DEFAULT 0"),("goodbye_text","TEXT NOT NULL DEFAULT '{name} از گروه خارج شد.'"),
+                       ("flood_enabled","INTEGER NOT NULL DEFAULT 0"),("number_filter_enabled","INTEGER NOT NULL DEFAULT 0"),
+                       ("mention_filter_enabled","INTEGER NOT NULL DEFAULT 0"),("warning_enabled","INTEGER NOT NULL DEFAULT 0"),
+                       ("warning_limit","INTEGER NOT NULL DEFAULT 3"),("points_enabled","INTEGER NOT NULL DEFAULT 0"),
+                       ("lock_enabled","INTEGER NOT NULL DEFAULT 0"),("lock_start","TEXT DEFAULT '23:00'"),("lock_end","TEXT DEFAULT '07:00'"),
+                       ("deleted_count", "INTEGER NOT NULL DEFAULT 0"),
                        ("last_error", "TEXT"), ("last_seen", "TIMESTAMP"), ("owner_id", "TEXT"), ("owner_name", "TEXT"), ("owner_username", "TEXT")],
         }.items():
             cols = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
@@ -93,6 +104,16 @@ def init_db():
                 if name not in cols:
                     con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
 
+        con.execute("""CREATE TABLE IF NOT EXISTS member_stats(
+            bot_id INTEGER NOT NULL, chat_id TEXT NOT NULL, user_id TEXT NOT NULL, display_name TEXT DEFAULT '',
+            message_count INTEGER NOT NULL DEFAULT 0, points INTEGER NOT NULL DEFAULT 0,
+            warnings INTEGER NOT NULL DEFAULT 0, muted_until REAL NOT NULL DEFAULT 0,
+            last_message_at REAL NOT NULL DEFAULT 0, burst_count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(bot_id,chat_id,user_id))""")
+        con.execute("""CREATE TABLE IF NOT EXISTS support_tickets(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            subject TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
         empty_bots = con.execute("SELECT id FROM bots WHERE id NOT IN (SELECT bot_id FROM bot_keywords)").fetchall()
         for b in empty_bots:
             con.executemany("INSERT OR IGNORE INTO bot_keywords(bot_id,trigger_word,reply_text) VALUES(?,?,?)", [(b["id"],w,r) for w,r in DEFAULT_KEYWORDS])
@@ -213,11 +234,19 @@ def process_event(bot_id, token, update, chat_id):
             val = src.get(key)
             if isinstance(val, list): candidates.extend(x for x in val if isinstance(x, dict))
     names = []
+    departed = []
     for member in candidates:
         status = str(member.get("status") or member.get("member_status") or "").lower()
-        if status in ("left", "kicked", "banned"): continue
-        name = member.get("first_name") or member.get("name") or member.get("username")
-        if name: names.append(str(name).strip())
+        name = str(member.get("first_name") or member.get("name") or member.get("username") or "یکی از اعضا").strip()
+        if status in ("left", "kicked", "banned"): departed.append(name)
+        elif name: names.append(name)
+    if departed and chat_id:
+        with db() as con:
+            g=con.execute("SELECT chat_type,goodbye_enabled,goodbye_text FROM groups WHERE bot_id=? AND chat_id=?",(bot_id,chat_id)).fetchone()
+        if g and str(g["chat_type"]).lower()=="group" and g["goodbye_enabled"]:
+            for name in departed:
+                try: api(token,"sendMessage",{"chat_id":chat_id,"text":(g["goodbye_text"] or "{name} از گروه خارج شد.").replace("{name}",name)})
+                except Exception as exc: set_group_error(bot_id,chat_id,exc)
     if not chat_id or not names:
         return
     with db() as con:
@@ -353,13 +382,76 @@ def process_message(bot_id, token, update, msg, chat_id):
                 log.exception("Auto reply request failed")
         return
 
-    # Group auto-replies and anti-link are independent switches.
+    # Group moderation, warning tracking and activity statistics.
     if category != "group":
         return
+    sender = msg.get("sender_id") or msg.get("user_id") or msg.get("author_id")
+    author = msg.get("author_object") or msg.get("sender") or {}
+    if isinstance(author, dict):
+        sender = sender or author.get("user_id") or author.get("id")
+    sender = str(sender or "")
+    display_name = ""
+    if isinstance(author, dict):
+        display_name = str(author.get("first_name") or author.get("name") or author.get("username") or "")
+    if not display_name:
+        display_name = str(msg.get("sender_name") or msg.get("author_name") or sender or "عضو")
     with db() as con:
         group = con.execute(
-            "SELECT antilink_enabled,auto_reply_enabled FROM groups WHERE bot_id=? AND chat_id=?",
+            """SELECT antilink_enabled,auto_reply_enabled,flood_enabled,number_filter_enabled,
+                      mention_filter_enabled,warning_enabled,warning_limit,points_enabled,lock_enabled,
+                      lock_start,lock_end,deleted_count FROM groups WHERE bot_id=? AND chat_id=?""",
             (bot_id, chat_id)).fetchone()
+    if not group:
+        return
+    def remove_message(reason, warn=False):
+        try:
+            result = api(token, "deleteMessage", {"chat_id":chat_id,"message_id":str(message_id)})
+            if api_ok(result):
+                with db() as con:
+                    con.execute("UPDATE groups SET deleted_count=deleted_count+1 WHERE bot_id=? AND chat_id=?",(bot_id,chat_id))
+                if warn and sender:
+                    with db() as con:
+                        con.execute("""INSERT INTO member_stats(bot_id,chat_id,user_id,display_name,warnings)
+                            VALUES(?,?,?,?,1) ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET
+                            warnings=warnings+1,display_name=excluded.display_name""",(bot_id,chat_id,sender,display_name))
+                        stat=con.execute("SELECT warnings FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",(bot_id,chat_id,sender)).fetchone()
+                        if stat and stat["warnings"] >= int(group["warning_limit"] or 3):
+                            con.execute("UPDATE member_stats SET muted_until=? WHERE bot_id=? AND chat_id=? AND user_id=?",
+                                        (time.time()+600,bot_id,chat_id,sender))
+                    api(token,"sendMessage",{"chat_id":chat_id,"text":f"⚠️ {display_name}، پیام شما به دلیل {reason} حذف شد."})
+                return True
+        except Exception as exc:
+            set_group_error(bot_id,chat_id,exc)
+            log.exception("Moderation delete failed")
+        return False
+
+    if sender:
+        now=time.time()
+        with db() as con:
+            con.execute("""INSERT INTO member_stats(bot_id,chat_id,user_id,display_name,message_count,points,last_message_at,burst_count)
+                VALUES(?,?,?,?,1,1,?,1) ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET
+                display_name=excluded.display_name,message_count=message_count+1,points=points+1,
+                burst_count=CASE WHEN ?-last_message_at<=5 THEN burst_count+1 ELSE 1 END,last_message_at=?""",
+                (bot_id,chat_id,sender,display_name,now,now,now))
+            stat=con.execute("SELECT muted_until,burst_count FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",(bot_id,chat_id,sender)).fetchone()
+        if stat and stat["muted_until"]>now:
+            remove_message("سکوت موقت")
+            return
+        if group["flood_enabled"] and stat and stat["burst_count"]>=5:
+            remove_message("ارسال پیام‌های پیاپی",warn=True)
+            return
+    if group["lock_enabled"]:
+        from datetime import datetime
+        current=datetime.now().strftime("%H:%M")
+        start=group["lock_start"] or "23:00"; end=group["lock_end"] or "07:00"
+        locked=(start<=current<end) if start<end else (current>=start or current<end)
+        if locked:
+            remove_message("قفل زمان‌بندی‌شده گروه")
+            return
+    if group["number_filter_enabled"] and re.search(r"(?<!\\d)(?:\\+?98|0)?9\\d{9}(?!\\d)",str(text)):
+        if remove_message("ارسال شماره تلفن",warn=bool(group["warning_enabled"])): return
+    if group["mention_filter_enabled"] and ("@" in str(text) or msg.get("mentioned_user_ids")):
+        if remove_message("منشن کردن اعضا",warn=bool(group["warning_enabled"])): return
 
     if (group and group["auto_reply_enabled"] and text
             and re.search(r"(سلام|درود)", str(text), re.IGNORECASE)
@@ -770,6 +862,48 @@ def toggle_group_welcome(group_id):
     flash("خوش‌آمدگویی فعال شد." if enabled else "خوش‌آمدگویی خاموش شد.","success")
     return redirect(url_for("chat_view",chat_id=group_id))
 
+@app.route("/groups/<int:group_id>/features", methods=["POST"])
+@login_required
+def save_group_features(group_id):
+    keys=("flood_enabled","number_filter_enabled","mention_filter_enabled","warning_enabled","points_enabled","goodbye_enabled","lock_enabled")
+    values={k:int(request.form.get(k)=="1") for k in keys}
+    start=request.form.get("lock_start","23:00"); end=request.form.get("lock_end","07:00")
+    import re as _re
+    if not _re.fullmatch(r"(?:[01]\\d|2[0-3]):[0-5]\\d",start) or not _re.fullmatch(r"(?:[01]\\d|2[0-3]):[0-5]\\d",end):
+        flash("ساعت قفل معتبر نیست.","error"); return redirect(url_for("chat_view",chat_id=group_id))
+    goodbye=request.form.get("goodbye_text","{name} از گروه خارج شد.").strip()[:1000]
+    with db() as con:
+        g=con.execute("SELECT g.id FROM groups g JOIN bots b ON b.id=g.bot_id WHERE g.id=? AND b.user_id=? AND LOWER(g.chat_type)='group'",(group_id,session["user_id"])).fetchone()
+        if not g: return "گروه پیدا نشد",404
+        con.execute("""UPDATE groups SET flood_enabled=?,number_filter_enabled=?,mention_filter_enabled=?,
+            warning_enabled=?,points_enabled=?,goodbye_enabled=?,lock_enabled=?,lock_start=?,lock_end=?,goodbye_text=?
+            WHERE id=?""",tuple(values[k] for k in keys)+(start,end,goodbye,group_id))
+    flash("تنظیمات قابلیت‌های گروه ذخیره شد.","success")
+    return redirect(url_for("chat_view",chat_id=group_id))
+
+@app.route("/groups/<int:group_id>/stats")
+@login_required
+def group_stats(group_id):
+    with db() as con:
+        g=con.execute("SELECT g.*,b.name bot_name FROM groups g JOIN bots b ON b.id=g.bot_id WHERE g.id=? AND b.user_id=?",(group_id,session["user_id"])).fetchone()
+        if not g: return "گروه پیدا نشد",404
+        members=con.execute("SELECT display_name,message_count,points,warnings FROM member_stats WHERE bot_id=? AND chat_id=? ORDER BY points DESC LIMIT 20",(g["bot_id"],g["chat_id"])).fetchall()
+    page="""{% extends 'base.html' %}{% block content %}<div class="pagehead"><div><div class="eyebrow">GROUP ANALYTICS</div><h1>آمار {{g.title}}</h1><p>۲۰ عضو فعال برتر بر اساس امتیاز پیام‌ها</p></div><a class="btn ghost" href="/chats/{{g.id}}/view">بازگشت</a></div><div class="panel"><div class="featureline"><b>پیام‌های حذف‌شده</b><strong>{{g.deleted_count}}</strong></div>{% for m in members %}<div class="featureline"><span>{{m.display_name}}</span><span>{{m.message_count}} پیام · {{m.points}} امتیاز · {{m.warnings}} اخطار</span></div>{% else %}<div class="empty">هنوز آماری ثبت نشده.</div>{% endfor %}</div>{% endblock %}"""
+    return render_template_string(page,g=g,members=members)
+
+@app.route("/tickets",methods=["GET","POST"])
+@login_required
+def tickets_page():
+    if request.method=="POST":
+        subject=request.form.get("subject","").strip()[:120]; body=request.form.get("body","").strip()[:3000]
+        if subject and body:
+            with db() as con: con.execute("INSERT INTO support_tickets(user_id,subject,body) VALUES(?,?,?)",(session["user_id"],subject,body))
+            flash("تیکت ثبت شد.","success"); return redirect(url_for("tickets_page"))
+        flash("عنوان و متن تیکت الزامی است.","error")
+    with db() as con: tickets=con.execute("SELECT * FROM support_tickets WHERE user_id=? ORDER BY id DESC",(session["user_id"],)).fetchall()
+    page="""{% extends 'base.html' %}{% block content %}<div class="pagehead"><div><div class="eyebrow">SUPPORT CENTER</div><h1>تیکت پشتیبانی</h1></div><a class="btn ghost" href="/dashboard">داشبورد</a></div><div class="panel"><form method="post"><label>عنوان</label><input name="subject" required maxlength="120"><label>متن پیام</label><textarea name="body" rows="4" required maxlength="3000"></textarea><button class="btn primary">ثبت تیکت</button></form></div><div class="panel"><h2>تیکت‌های من</h2>{% for t in tickets %}<div class="featureline"><b>#{{t.id}} · {{t.subject}}</b><span class="pill {{'on' if t.status=='open' else 'off'}}">{{'باز' if t.status=='open' else 'بسته'}}</span></div><p>{{t.body}}</p>{% else %}<div class="empty">تیکتی ثبت نکردی.</div>{% endfor %}</div>{% endblock %}"""
+    return render_template_string(page,tickets=tickets)
+
 @app.route("/groups/<int:group_id>/leave", methods=["POST"])
 @login_required
 def leave_group(group_id):
@@ -931,6 +1065,10 @@ def chat_view(chat_id):
 <div class="panel"><div class="eyebrow">AUTOMATIONS</div><h2>تنظیمات این گفتگو</h2><div class="featureline"><span>ضد لینک</span><span class="pill {{'on' if chat.antilink_enabled else 'off'}}">{{'فعال' if chat.antilink_enabled else 'خاموش'}}</span><form method="post" action="/groups/{{chat.id}}/toggle"><button class="btn {{'danger' if chat.antilink_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.antilink_enabled else 'روشن کردن'}}</button></form></div>
 <div class="featureline"><span>پاسخ‌گویی خودکار</span><span class="pill {{'on' if chat.auto_reply_enabled else 'off'}}">{{'فعال' if chat.auto_reply_enabled else 'خاموش'}}</span><form method="post" action="{{'/groups/' ~ chat.id ~ '/auto-reply/toggle' if chat.chat_type|lower=='group' else '/chats/' ~ chat.id ~ '/auto-reply/toggle'}}"><button class="btn {{'danger' if chat.auto_reply_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.auto_reply_enabled else 'روشن کردن'}}</button></form></div>{% if chat.chat_type|lower=='group' %}<div class="featureline"><span>خوش‌آمدگویی اعضای جدید</span><span class="pill {{'on' if chat.welcome_enabled else 'off'}}">{{'فعال' if chat.welcome_enabled else 'خاموش'}}</span><form method="post" action="/groups/{{chat.id}}/welcome/toggle"><input type="hidden" name="action" value="toggle"><input type="hidden" name="welcome_text" value="{{chat.welcome_text or 'سلام {name}، به گروه خوش اومدی 🌹'}}"><button class="btn {{'danger' if chat.welcome_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.welcome_enabled else 'روشن کردن'}}</button></form></div><form method="post" action="/groups/{{chat.id}}/welcome/toggle"><label>متن خوش‌آمدگویی؛ برای نام عضو از {name} استفاده کن</label><textarea name="welcome_text" rows="3" maxlength="1000">{{chat.welcome_text or 'سلام {name}، به گروه خوش اومدی 🌹'}}</textarea><input type="hidden" name="action" value="save"><button class="btn primary">ذخیره متن</button></form>{% endif %}</div>
 <div class="panel"><div class="eyebrow">MESSAGE</div><h2>ارسال پیام به این گفتگو</h2><form method="post" action="/bots/{{chat.bot_id}}/send"><input type="hidden" name="chat_id" value="{{chat.chat_id}}"><textarea name="text" rows="4" required placeholder="متن پیام را بنویس..."></textarea><button class="btn primary">ارسال پیام</button></form></div>
+{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">MODERATION & AUTOMATION</div><h2>قابلیت‌های پیشرفته گروه</h2><form method="post" action="/groups/{{chat.id}}/features">
+{% for key,label in [('flood_enabled','ضد فلود'),('number_filter_enabled','جلوگیری از ارسال شماره'),('mention_filter_enabled','جلوگیری از منشن'),('warning_enabled','ثبت اخطار و سکوت موقت'),('goodbye_enabled','پیام خداحافظی'),('points_enabled','امتیازدهی اعضا'),('lock_enabled','قفل زمان‌بندی‌شده')] %}
+<div class="featureline"><label>{{label}}</label><select name="{{key}}"><option value="0" {{'selected' if not chat[key] else ''}}>خاموش</option><option value="1" {{'selected' if chat[key] else ''}}>روشن</option></select></div>{% endfor %}
+<label>ساعت شروع قفل</label><input name="lock_start" type="time" value="{{chat.lock_start or '23:00'}}"><label>ساعت پایان قفل</label><input name="lock_end" type="time" value="{{chat.lock_end or '07:00'}}"><label>متن خداحافظی (از {name} برای نام استفاده کن)</label><textarea name="goodbye_text" rows="2">{{chat.goodbye_text or '{name} از گروه خارج شد.'}}</textarea><button class="btn primary">ذخیره تنظیمات</button></form><a class="btn ghost" href="/groups/{{chat.id}}/stats">مشاهده آمار گروه</a></div>{% endif %}
 {% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">GROUP OWNER</div><h2>اطلاعات مالک گروه</h2><p>روبیکا شناسه سازنده گروه را در پاسخ استاندارد getChat تضمین نمی‌کند؛ برای اینکه فرمان «مالک» دقیق جواب بدهد، اطلاعات مالک را یک‌بار اینجا ثبت کن.</p><form method="post"><label>نام مالک</label><input name="owner_name" value="{{chat.owner_name or ''}}" placeholder="نام نمایشی مالک"><label>شناسه کاربری (اختیاری)</label><input name="owner_id" value="{{chat.owner_id or ''}}" placeholder="شناسه عددی/متنی"><label>آیدی روبیکا (بدون @)</label><input name="owner_username" value="{{chat.owner_username or ''}}" placeholder="username"><button class="btn primary">ذخیره اطلاعات مالک</button></form></div>{% endif %}
 {% endblock %}"""
     return render_template_string(page,chat=chat)
