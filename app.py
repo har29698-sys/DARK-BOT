@@ -1222,9 +1222,38 @@ def chat_view(chat_id):
 {% for key,label in [('flood_enabled','ضد فلود'),('number_filter_enabled','جلوگیری از ارسال شماره'),('mention_filter_enabled','جلوگیری از منشن'),('warning_enabled','ثبت اخطار و سکوت موقت'),('goodbye_enabled','پیام خداحافظی'),('points_enabled','امتیازدهی اعضا'),('lock_enabled','قفل زمان‌بندی‌شده')] %}
 <div class="featureline"><label>{{label}}</label><select name="{{key}}"><option value="0" {{'selected' if not chat[key] else ''}}>خاموش</option><option value="1" {{'selected' if chat[key] else ''}}>روشن</option></select></div>{% endfor %}
 <label>ساعت شروع قفل</label><input name="lock_start" type="time" value="{{chat.lock_start or '23:00'}}"><label>ساعت پایان قفل</label><input name="lock_end" type="time" value="{{chat.lock_end or '07:00'}}"><label>متن خداحافظی (از {name} برای نام استفاده کن)</label><textarea name="goodbye_text" rows="2">{{chat.goodbye_text or '{name} از گروه خارج شد.'}}</textarea><button class="btn primary">ذخیره تنظیمات</button></form><a class="btn ghost" href="/groups/{{chat.id}}/stats">مشاهده آمار گروه</a></div>{% endif %}
-{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">MANUAL MODERATION</div><h2>اخطار و سکوت دستی اعضا</h2><p>شناسه کاربری عضو را وارد کن. سکوت با حذف پیام‌های ارسالی تا پایان زمان تعیین‌شده اجرا می‌شود.</p><form method="post" action="/groups/{{chat.id}}/moderate"><label>شناسه کاربری عضو</label><input name="target_id" required maxlength="150" placeholder="شناسه کاربری روبیکا"><label>نام نمایشی (اختیاری)</label><input name="display_name" maxlength="100" placeholder="نام عضو"><label>مدت سکوت به دقیقه</label><input name="duration_minutes" type="number" min="1" max="43200" value="10"><div class="featureline"><button class="btn primary" name="action" value="warn">ثبت یک اخطار</button><button class="btn danger" name="action" value="mute">اعمال سکوت موقت</button><button class="btn ghost" name="action" value="unmute">رفع سکوت</button></div></form><small>مدت مجاز: ۱ دقیقه تا ۳۰ روز.</small></div>{% endif %}{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">GROUP OWNER</div><h2>اطلاعات مالک گروه</h2><p>روبیکا شناسه سازنده گروه را در پاسخ استاندارد getChat تضمین نمی‌کند؛ برای اینکه فرمان «مالک» دقیق جواب بدهد، اطلاعات مالک را یک‌بار اینجا ثبت کن.</p><form method="post"><label>نام مالک</label><input name="owner_name" value="{{chat.owner_name or ''}}" placeholder="نام نمایشی مالک"><label>شناسه کاربری (اختیاری)</label><input name="owner_id" value="{{chat.owner_id or ''}}" placeholder="شناسه عددی/متنی"><label>آیدی روبیکا (بدون @)</label><input name="owner_username" value="{{chat.owner_username or ''}}" placeholder="username"><button class="btn primary">ذخیره اطلاعات مالک</button></form></div>{% endif %}
+{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">MANUAL MODERATION</div><h2>اخطار و سکوت دستی اعضا</h2><p>شناسه کاربری عضو را وارد کن. سکوت با حذف پیام‌های ارسالی تا پایان زمان تعیین‌شده اجرا می‌شود.</p><form method="post" action="/groups/{{chat.id}}/moderate"><label>شناسه کاربری عضو</label><input name="target_id" required maxlength="150" placeholder="شناسه کاربری روبیکا"><label>نام نمایشی (اختیاری)</label><input name="display_name" maxlength="100" placeholder="نام عضو"><label>مدت سکوت به دقیقه</label><input name="duration_minutes" type="number" min="1" max="43200" value="10"><div class="featureline"><button class="btn primary" name="action" value="warn">ثبت یک اخطار</button><button class="btn danger" name="action" value="mute">اعمال سکوت موقت</button><button class="btn ghost" name="action" value="unmute">رفع سکوت</button></div></form><small>مدت مجاز: ۱ دقیقه تا ۳۰ روز.</small></div>{% endif %}{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">DANGER ZONE</div><h2>خروج ربات از گروه</h2><p>با این کار ربات از گروه خارج می‌شود و دیگر پیام‌های آن گروه را دریافت نمی‌کند. تنظیمات ثبت‌شده این گروه نیز از پنل حذف می‌شود.</p><form method="post" action="/groups/{{chat.id}}/leave" onsubmit="return confirm('مطمئنی ربات از این گروه خارج شود؟')"><button class="btn danger" {{'disabled' if not chat.bot_enabled else ''}}>ترک کردن گروه</button></form></div>{% endif %}
+{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">GROUP OWNER</div><h2>اطلاعات مالک گروه</h2><p>روبیکا شناسه سازنده گروه را در پاسخ استاندارد getChat تضمین نمی‌کند؛ برای اینکه فرمان «مالک» دقیق جواب بدهد، اطلاعات مالک را یک‌بار اینجا ثبت کن.</p><form method="post"><label>نام مالک</label><input name="owner_name" value="{{chat.owner_name or ''}}" placeholder="نام نمایشی مالک"><label>شناسه کاربری (اختیاری)</label><input name="owner_id" value="{{chat.owner_id or ''}}" placeholder="شناسه عددی/متنی"><label>آیدی روبیکا (بدون @)</label><input name="owner_username" value="{{chat.owner_username or ''}}" placeholder="username"><button class="btn primary">ذخیره اطلاعات مالک</button></form></div>{% endif %}
 {% endblock %}"""
     return render_template_string(page,chat=chat)
+
+@app.route("/groups/<int:chat_id>/leave", methods=["POST"])
+@login_required
+def leave_group(chat_id):
+    with db() as con:
+        chat=con.execute("""SELECT g.id,g.chat_id,g.chat_type,g.bot_id,b.token
+          FROM groups g JOIN bots b ON b.id=g.bot_id
+          WHERE g.id=? AND b.user_id=?""",(chat_id,session["user_id"])).fetchone()
+    if not chat: return "گروه پیدا نشد",404
+    if str(chat["chat_type"]).lower() != "group":
+        flash("ترک کردن فقط برای گروه‌ها فعال است.","error")
+        return redirect(url_for("chat_view",chat_id=chat_id))
+    try:
+        result=api(chat["token"],"leaveChat",{"chat_id":chat["chat_id"]},timeout=20)
+        if not api_ok(result):
+            error=result.get("description") or result.get("message") or str(result)
+            set_group_error(chat["bot_id"],chat["chat_id"],error)
+            flash("خروج ربات انجام نشد: "+str(error)[:180],"error")
+            return redirect(url_for("chat_view",chat_id=chat_id))
+        with db() as con:
+            con.execute("DELETE FROM groups WHERE id=? AND bot_id=?",(chat_id,chat["bot_id"]))
+        flash("ربات با موفقیت از گروه خارج شد.","success")
+        return redirect(url_for("bot_view",bot_id=chat["bot_id"]))
+    except Exception as exc:
+        set_group_error(chat["bot_id"],chat["chat_id"],exc)
+        log.exception("Bot leave group failed")
+        flash("خطا در خروج ربات از گروه: "+str(exc)[:180],"error")
+        return redirect(url_for("chat_view",chat_id=chat_id))
 
 @app.route("/messages")
 @login_required
