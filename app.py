@@ -1057,33 +1057,6 @@ def tickets_page():
     page="""{% extends 'base.html' %}{% block content %}<div class="pagehead"><div><div class="eyebrow">SUPPORT CENTER</div><h1>تیکت پشتیبانی</h1></div><a class="btn ghost" href="/dashboard">داشبورد</a></div><div class="panel"><form method="post"><label>عنوان</label><input name="subject" required maxlength="120"><label>متن پیام</label><textarea name="body" rows="4" required maxlength="3000"></textarea><button class="btn primary">ثبت تیکت</button></form></div><div class="panel"><h2>تیکت‌های من</h2>{% for t in tickets %}<div class="featureline"><b>#{{t.id}} · {{t.subject}}</b><span class="pill {{'on' if t.status=='open' else 'off'}}">{{'باز' if t.status=='open' else 'بسته'}}</span></div><p>{{t.body}}</p>{% if t.admin_reply %}<div class="featureline"><b>پاسخ پشتیبانی</b><span>{{t.reply_at}}</span></div><p>{{t.admin_reply}}</p>{% endif %}{% else %}<div class="empty">تیکتی ثبت نکردی.</div>{% endfor %}</div>{% endblock %}"""
     return render_template_string(page,tickets=tickets)
 
-@app.route("/groups/<int:group_id>/leave", methods=["POST"])
-@login_required
-def leave_group(group_id):
-    with db() as con:
-        group = con.execute("""SELECT g.*,b.token,b.name AS bot_name FROM groups g
-            JOIN bots b ON b.id=g.bot_id WHERE g.id=? AND b.user_id=?""",
-            (group_id, session["user_id"])).fetchone()
-    if not group:
-        return "گروه پیدا نشد.", 404
-    try:
-        # Attempt the Rubika Bot API leaveChat operation. The currently published
-        # Bot API method list may not expose it; if unsupported, retain the group record.
-        result = api(group["token"], "leaveChat", {"chat_id": group["chat_id"]}, timeout=15)
-        if not api_ok(result):
-            error = result.get("description") or result.get("message") or result.get("status_det") or str(result)
-            set_group_error(group["bot_id"], group["chat_id"], error)
-            flash("روبیکا درخواست ترک گروه را نپذیرفت: " + str(error)[:220], "error")
-            return redirect(url_for("dashboard"))
-        with db() as con:
-            con.execute("DELETE FROM groups WHERE id=?", (group_id,))
-        flash("درخواست ترک گروه با موفقیت انجام شد و گروه از فهرست حذف شد.", "success")
-    except Exception as exc:
-        set_group_error(group["bot_id"], group["chat_id"], exc)
-        flash("ترک گروه از طریق Bot API در دسترس نبود یا خطا داد: " + str(exc)[:220], "error")
-    return redirect(url_for("dashboard"))
-
-
 @app.route("/bots/<int:bot_id>/send", methods=["GET", "POST"])
 @login_required
 def send_message(bot_id):
