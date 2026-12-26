@@ -232,14 +232,9 @@ def process_message(bot_id, token, update, msg, chat_id):
         response = "مالک ربات : Aryanhaa@"
         if category == "group":
             response += "\nمالک گروه : " + (owner_name or "شناسایی نشد")
+            if owner_username:
+                response += " · https://rubika.ir/" + owner_username.lstrip("@")
         payload = {"chat_id": chat_id, "text": response}
-        # Only create a profile link when Rubika actually returns a public username.
-        if owner_username:
-            payload["inline_keypad"] = {"rows": [{"buttons": [{
-                "id": "group_owner_profile", "type": "Link",
-                "button_text": "رفتن به پیوی مالک گروه",
-                "button_link": "https://rubika.ir/" + owner_username.lstrip("@")
-            }]}]}
         try:
             result = api(token, "sendMessage", payload)
             if not api_ok(result):
