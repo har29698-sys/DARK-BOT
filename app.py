@@ -47,6 +47,9 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             name TEXT NOT NULL, token TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0,
             last_error TEXT, last_seen TIMESTAMP, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS bot_keywords(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+            trigger_word TEXT NOT NULL, reply_text TEXT NOT NULL, UNIQUE(bot_id,trigger_word))""")
         con.execute("""CREATE TABLE IF NOT EXISTS groups(
             id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
             chat_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', chat_type TEXT DEFAULT '',
@@ -186,6 +189,60 @@ def process_message(bot_id, token, update, msg, chat_id):
     category = discover_group(bot_id, token, chat_id, update, msg)
     message_id = msg.get("message_id")
     text = msg.get("text") or msg.get("caption") or ""
+
+    # Fixed owner command, reserved from user-defined keyword rules.
+    if str(text).strip().casefold() == "مالک":
+        owner_name = ""
+        owner_id = ""
+        owner_username = ""
+        if category == "group":
+            try:
+                info = api(token, "getChat", {"chat_id": chat_id}, timeout=10)
+                data = info.get("data") or {}
+                chat_data = data.get("chat") if isinstance(data, dict) else {}
+                if not isinstance(chat_data, dict) or not chat_data:
+                    chat_data = data if isinstance(data, dict) else {}
+                owner = (chat_data.get("owner") or chat_data.get("creator") or
+                         chat_data.get("owner_user") or chat_data.get("creator_user") or {})
+                if not isinstance(owner, dict): owner = {}
+                owner_id = str(chat_data.get("owner_id") or chat_data.get("creator_id") or
+                               owner.get("user_id") or owner.get("id") or "")
+                owner_username = str(owner.get("username") or chat_data.get("owner_username") or "")
+                owner_name = str(owner.get("first_name") or owner.get("name") or owner.get("title") or
+                                 chat_data.get("owner_name") or owner_username or owner_id or "")
+            except Exception as exc:
+                log.warning("Could not identify group owner for %s: %s", chat_id, exc)
+        response = "مالک ربات Aryanhaa@"
+        if category == "group":
+            response += "\\nمالک گروه: " + (owner_name or "شناسایی نشد")
+            if owner_id: response += " (" + owner_id + ")"
+        payload = {"chat_id": chat_id, "text": response}
+        target = owner_username or owner_id
+        if target:
+            payload["inline_keyboard"] = [[{"text": "رفتن به پیوی مالک گروه", "url": "https://rubika.ir/" + target.lstrip("@")}]]
+        try:
+            result = api(token, "sendMessage", payload)
+            if not api_ok(result):
+                set_group_error(bot_id, chat_id, result.get("description") or result.get("message") or str(result))
+        except Exception as exc:
+            set_group_error(bot_id, chat_id, exc)
+            log.exception("Owner command reply failed")
+        return
+
+    # Exact-match custom keyword replies, separately configured per bot.
+    if text:
+        with db() as con:
+            rule=con.execute("SELECT reply_text FROM bot_keywords WHERE bot_id=? AND LOWER(trigger_word)=LOWER(?)",
+                             (bot_id,str(text).strip())).fetchone()
+        if rule:
+            try:
+                result=api(token,"sendMessage",{"chat_id":chat_id,"text":rule["reply_text"]})
+                if not api_ok(result):
+                    set_group_error(bot_id,chat_id,result.get("description") or result.get("message") or str(result))
+            except Exception as exc:
+                set_group_error(bot_id,chat_id,exc)
+                log.exception("Keyword reply failed")
+            return
 
     # Private-chat auto replies are independently enabled for each user conversation.
     if category == "private":
@@ -383,11 +440,12 @@ def dashboard():
             FROM groups g JOIN bots b ON b.id=g.bot_id
             WHERE b.user_id=? AND LOWER(g.chat_type)='group'
             ORDER BY g.last_seen DESC""", (session["user_id"],)).fetchall()
+        keywords = con.execute("""SELECT k.*,b.name AS bot_name FROM bot_keywords k JOIN bots b ON b.id=k.bot_id WHERE b.user_id=? ORDER BY k.id DESC""",(session["user_id"],)).fetchall()
         private_chats = con.execute("""SELECT g.*,b.name AS bot_name,b.enabled AS bot_enabled
             FROM groups g JOIN bots b ON b.id=g.bot_id
             WHERE b.user_id=? AND LOWER(g.chat_type) IN ('user','bot','private')
             ORDER BY g.last_seen DESC""", (session["user_id"],)).fetchall()
-    return render_template("dashboard.html", bots=bots, groups=groups, private_chats=private_chats, account=account, days_left=subscription_days(account), account_allowed=account_allowed(account))
+    return render_template("dashboard.html", bots=bots, groups=groups, private_chats=private_chats, keywords=keywords, account=account, days_left=subscription_days(account), account_allowed=account_allowed(account))
 
 @app.route("/bots/add", methods=["POST"])
 @login_required
@@ -412,6 +470,35 @@ def add_bot():
         con.execute("INSERT INTO bots(user_id,name,token) VALUES(?,?,?)",
                     (session["user_id"], name, token))
     flash("ربات با موفقیت اضافه شد. آن را در گروه ادمین کن و سپس روشن کن.", "success")
+    return redirect(url_for("dashboard"))
+
+@app.route("/bots/<int:bot_id>/keywords/add", methods=["POST"])
+@login_required
+def add_keyword(bot_id):
+    trigger=request.form.get("trigger_word","").strip()
+    reply=request.form.get("reply_text","").strip()
+    with db() as con:
+        bot=con.execute("SELECT id FROM bots WHERE id=? AND user_id=?",(bot_id,session["user_id"])).fetchone()
+        if not bot: return "ربات پیدا نشد.",404
+        if not trigger or not reply:
+            flash("کلمه و پاسخ را وارد کن.","error")
+        elif trigger.casefold()=="مالک":
+            flash("کلمه «مالک» رزرو شده و قابل تغییر نیست.","error")
+        else:
+            try:
+                con.execute("INSERT INTO bot_keywords(bot_id,trigger_word,reply_text) VALUES(?,?,?)",(bot_id,trigger,reply))
+                flash("کلمه و پاسخ ذخیره شد.","success")
+            except sqlite3.IntegrityError:
+                flash("این کلمه قبلاً برای این ربات ثبت شده است.","error")
+    return redirect(url_for("dashboard"))
+
+@app.route("/bots/<int:bot_id>/keywords/<int:keyword_id>/delete", methods=["POST"])
+@login_required
+def delete_keyword(bot_id,keyword_id):
+    with db() as con:
+        cur=con.execute("DELETE FROM bot_keywords WHERE id=? AND bot_id=? AND bot_id IN (SELECT id FROM bots WHERE user_id=?)",(keyword_id,bot_id,session["user_id"]))
+        if not cur.rowcount: return "کلمه پیدا نشد.",404
+    flash("کلمه حذف شد.","success")
     return redirect(url_for("dashboard"))
 
 @app.route("/bots/<int:bot_id>/toggle", methods=["POST"])
