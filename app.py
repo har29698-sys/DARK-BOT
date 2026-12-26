@@ -110,6 +110,10 @@ def init_db():
             warnings INTEGER NOT NULL DEFAULT 0, muted_until REAL NOT NULL DEFAULT 0,
             last_message_at REAL NOT NULL DEFAULT 0, burst_count INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(bot_id,chat_id,user_id))""")
+        con.execute("""CREATE TABLE IF NOT EXISTS message_authors(
+            bot_id INTEGER NOT NULL, chat_id TEXT NOT NULL, message_id TEXT NOT NULL,
+            user_id TEXT NOT NULL, display_name TEXT DEFAULT '', created_at REAL NOT NULL,
+            PRIMARY KEY(bot_id,chat_id,message_id))""")
         con.execute("""CREATE TABLE IF NOT EXISTS support_tickets(
             id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             subject TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
@@ -295,17 +299,57 @@ def process_message(bot_id, token, update, msg, chat_id):
     message_id = msg.get("message_id")
     text = msg.get("text") or msg.get("caption") or ""
 
+    # Cache recent message authors because Rubika often sends only the
+    # reply_to_message_id field, not the full replied-to message object.
+    if category == "group" and message_id:
+        current_author = (msg.get("author_object") or msg.get("sender")
+                          or msg.get("author") or msg.get("from") or {})
+        if not isinstance(current_author, dict):
+            current_author = {}
+        current_user_id = (msg.get("sender_id") or msg.get("user_id") or msg.get("author_id")
+                           or current_author.get("user_id") or current_author.get("id")
+                           or current_author.get("user_guid") or "")
+        current_name = (current_author.get("first_name") or current_author.get("name")
+                        or current_author.get("username") or msg.get("sender_name")
+                        or msg.get("author_name") or str(current_user_id or "عضو"))
+        if current_user_id:
+            try:
+                with db() as con:
+                    con.execute("""INSERT INTO message_authors(bot_id,chat_id,message_id,user_id,display_name,created_at)
+                        VALUES(?,?,?,?,?,?) ON CONFLICT(bot_id,chat_id,message_id) DO UPDATE SET
+                        user_id=excluded.user_id,display_name=excluded.display_name,created_at=excluded.created_at""",
+                        (bot_id,chat_id,str(message_id),str(current_user_id),str(current_name),time.time()))
+                    con.execute("DELETE FROM message_authors WHERE bot_id=? AND chat_id=? AND created_at<?",
+                                (bot_id,chat_id,time.time()-7*24*60*60))
+            except Exception:
+                log.exception("Could not cache message author")
+
     # Reply-based moderation commands, restricted to verified group admins.
     if category == "group":
         command_text = str(text).strip()
-        reply_obj = msg.get("reply_to_message") or msg.get("replied_to_message") or msg.get("reply_message") or {}
+        reply_obj = (msg.get("reply_to_message") or msg.get("replied_to_message")
+                     or msg.get("reply_message") or msg.get("reply_to") or {})
         if not isinstance(reply_obj, dict): reply_obj = {}
-        target_author = reply_obj.get("author_object") or reply_obj.get("sender") or {}
-        target_id = reply_obj.get("sender_id") or reply_obj.get("user_id") or reply_obj.get("author_id")
-        if not target_id and isinstance(target_author, dict):
-            target_id = target_author.get("user_id") or target_author.get("id")
-        target_name = (target_author.get("first_name") or target_author.get("name") or target_author.get("username")) if isinstance(target_author, dict) else ""
-        target_name = target_name or reply_obj.get("sender_name") or str(target_id or "")
+        target_author = (reply_obj.get("author_object") or reply_obj.get("sender")
+                         or reply_obj.get("author") or reply_obj.get("from") or {})
+        if not isinstance(target_author, dict): target_author = {}
+        target_id = (reply_obj.get("sender_id") or reply_obj.get("user_id")
+                     or reply_obj.get("author_id") or reply_obj.get("user_guid")
+                     or target_author.get("user_id") or target_author.get("id")
+                     or target_author.get("user_guid"))
+        target_name = (target_author.get("first_name") or target_author.get("name")
+                       or target_author.get("username") or reply_obj.get("sender_name") or "")
+        reply_message_id = (msg.get("reply_to_message_id") or msg.get("reply_message_id")
+                            or msg.get("reply_to_id") or reply_obj.get("message_id"))
+        if not target_id and reply_message_id:
+            with db() as con:
+                cached = con.execute("""SELECT user_id,display_name FROM message_authors
+                    WHERE bot_id=? AND chat_id=? AND message_id=?""",
+                    (bot_id,chat_id,str(reply_message_id))).fetchone()
+            if cached:
+                target_id = cached["user_id"]
+                target_name = target_name or cached["display_name"]
+        target_name = target_name or str(target_id or "")
         mute_match = re.fullmatch(r"سکوت\s+(\d+)\s*(دقیقه|ساعت)?", command_text)
         action = "warn" if command_text == "اخطار" else ("unmute" if command_text in ("رفع سکوت", "آزاد") else ("mute" if mute_match else ""))
         if action:
