@@ -236,6 +236,29 @@ def process_message(bot_id, token, update, msg, chat_id):
     if not chat_id:
         return
     category = discover_group(bot_id, token, chat_id, update, msg)
+    # Some Rubika updates expose a new member as a service message instead of EventData.
+    if category == "group":
+        members = []
+        for key in ("new_chat_members", "new_members", "added_members", "new_chat_member", "new_member"):
+            value = msg.get(key)
+            if isinstance(value, dict): members.append(value)
+            elif isinstance(value, list): members.extend(x for x in value if isinstance(x, dict))
+        if members:
+            with db() as con:
+                welcome = con.execute("SELECT welcome_enabled,welcome_text FROM groups WHERE bot_id=? AND chat_id=?",
+                                      (bot_id,chat_id)).fetchone()
+            if welcome and welcome["welcome_enabled"]:
+                template = welcome["welcome_text"] or "سلام {name}، به گروه خوش اومدی 🌹"
+                for member in members:
+                    first = str(member.get("first_name") or member.get("name") or "").strip()
+                    last = str(member.get("last_name") or "").strip()
+                    name = (first + " " + last).strip() or str(member.get("username") or member.get("user_id") or "دوست جدید")
+                    try:
+                        result = api(token,"sendMessage",{"chat_id":chat_id,"text":template.replace("{name}",name).replace("{username}",name)})
+                        if not api_ok(result): set_group_error(bot_id,chat_id,result.get("description") or result.get("message") or str(result))
+                    except Exception as exc:
+                        set_group_error(bot_id,chat_id,exc)
+                        log.exception("Welcome service-message failed")
     message_id = msg.get("message_id")
     text = msg.get("text") or msg.get("caption") or ""
 
