@@ -21,7 +21,7 @@ app.secret_key = APP_SECRET
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                   SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE", "0") == "1",
                   MAX_CONTENT_LENGTH=2 * 1024 * 1024)
-logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
+logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), force=True)
 log = logging.getLogger("darkbot")
 log.info("Database path: %s | Railway volume: %s", os.path.abspath(DB), bool(VOLUME_PATH))
 if not VOLUME_PATH:
@@ -100,7 +100,7 @@ def init_db():
                        ("warning_limit","INTEGER NOT NULL DEFAULT 3"),("points_enabled","INTEGER NOT NULL DEFAULT 0"),
                        ("lock_enabled","INTEGER NOT NULL DEFAULT 0"),("lock_start","TEXT DEFAULT '23:00'"),("lock_end","TEXT DEFAULT '07:00'"),
                        ("deleted_count", "INTEGER NOT NULL DEFAULT 0"),
-                       ("last_error", "TEXT"), ("last_seen", "TIMESTAMP"), ("owner_id", "TEXT"), ("owner_name", "TEXT"), ("owner_username", "TEXT")],
+                       ("last_error", "TEXT"), ("last_seen", "TIMESTAMP"), ("owner_id", "TEXT"), ("owner_name", "TEXT"), ("owner_username", "TEXT"), ("admin_ids", "TEXT")],
         }.items():
             cols = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
             for name, kind in additions:
@@ -113,6 +113,8 @@ def init_db():
             warnings INTEGER NOT NULL DEFAULT 0, muted_until REAL NOT NULL DEFAULT 0,
             last_message_at REAL NOT NULL DEFAULT 0, burst_count INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(bot_id,chat_id,user_id))""")
+        if "username" not in {r["name"] for r in con.execute("PRAGMA table_info(member_stats)")}:
+            con.execute("ALTER TABLE member_stats ADD COLUMN username TEXT DEFAULT ''")
         con.execute("""CREATE TABLE IF NOT EXISTS message_authors(
             bot_id INTEGER NOT NULL, chat_id TEXT NOT NULL, message_id TEXT NOT NULL,
             user_id TEXT NOT NULL, display_name TEXT DEFAULT '', created_at REAL NOT NULL,
@@ -271,6 +273,67 @@ def process_event(bot_id, token, update, chat_id):
             set_group_error(bot_id,chat_id,exc)
             log.exception("Welcome message failed")
 
+STATS_COMMANDS = ("آمار گروه", "آمارم", "آمارش")
+ADMIN_ROLES = ("administrator", "admin", "creator", "owner", "groupadmin", "group_admin")
+def is_group_admin(bot_id, token, chat_id, user_id):
+    if not user_id:
+        return False
+    with db() as con:
+        g = con.execute("SELECT owner_id,admin_ids FROM groups WHERE bot_id=? AND chat_id=?",
+                        (bot_id, chat_id)).fetchone()
+    if g and user_id in [g["owner_id"]] + re.split(r"[\s,،]+", g["admin_ids"] or ""):
+        return True
+    # Not in Rubika's published method list; kept in case the server supports it.
+    try:
+        check = api(token, "getChatMember", {"chat_id": chat_id, "user_id": user_id}, timeout=8)
+        data = check.get("data") or {}
+        member = data.get("chat_member") or data.get("member") or data
+        status = member.get("status") or member.get("member_status") or member.get("role")
+        return api_ok(check) and str(status or "").lower() in ADMIN_ROLES
+    except Exception:
+        return False
+def member_username(bot_id, token, chat_id, user_id):
+    with db() as con:
+        row = con.execute("SELECT username FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",
+                          (bot_id, chat_id, user_id)).fetchone()
+    if row and row["username"]:
+        return "@" + row["username"]
+    try:
+        info = api(token, "getChat", {"chat_id": user_id}, timeout=8)
+        data = info.get("data") or {}
+        chat = data.get("chat") or data
+        username = str(chat.get("username") or "").lstrip("@")
+        name = " ".join(str(chat.get(k) or "") for k in ("first_name", "last_name")).strip()
+    except Exception as exc:
+        log.warning("Username lookup failed: %s", exc)
+        return "بدون نام کاربری"
+    with db() as con:
+        con.execute("""UPDATE member_stats SET username=?, display_name=COALESCE(NULLIF(?,''),display_name)
+ WHERE bot_id=? AND chat_id=? AND user_id=?""", (username, name, bot_id, chat_id, user_id))
+    return "@" + username if username else (name or "بدون نام کاربری")
+def stats_reply(bot_id, token, chat_id, command, sender, target):
+    if command == "آمار گروه":
+        if not is_group_admin(bot_id, token, chat_id, sender):
+            return "این دستور فقط برای ادمین‌های گروه فعاله."
+        with db() as con:
+            total = con.execute("SELECT COALESCE(SUM(message_count),0) FROM member_stats WHERE bot_id=? AND chat_id=?",
+                                (bot_id, chat_id)).fetchone()[0]
+            top = con.execute("""SELECT user_id,message_count FROM member_stats WHERE bot_id=? AND chat_id=?
+ AND message_count>0 ORDER BY message_count DESC LIMIT 10""", (bot_id, chat_id)).fetchall()
+        lines = ["📊 آمار گروه", "تعداد کل پیام‌ها: " + str(total), "", "فعال‌ترین اعضا:"]
+        for i, row in enumerate(top, 1):
+            lines.append(f"{i}. {member_username(bot_id, token, chat_id, row['user_id'])} — {row['message_count']} پیام")
+        return "\n".join(lines)
+    user_id = sender if command == "آمارم" else target
+    if not user_id:
+        return "برای «آمارش» روی پیام عضو ریپلای کن." if command == "آمارش" else "شناسه شما دریافت نشد."
+    username = member_username(bot_id, token, chat_id, user_id)
+    with db() as con:
+        row = con.execute("SELECT message_count FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",
+                          (bot_id, chat_id, user_id)).fetchone()
+    role = "ادمین" if is_group_admin(bot_id, token, chat_id, user_id) else "عضو عادی"
+    return (f"📊 آمار کاربر\nنام کاربری: {username}\nآیدی روبیکا: {user_id}\n"
+            f"تعداد پیام‌ها: {row['message_count'] if row else 0}\nمقام: {role}")
 def process_message(bot_id, token, update, msg, chat_id):
     if not chat_id:
         return
@@ -327,6 +390,17 @@ def process_message(bot_id, token, update, msg, chat_id):
             except Exception:
                 log.exception("Could not cache message author")
 
+    if category == "group" and not update.get("updated_message"):
+        uid = str(msg.get("sender_id") or msg.get("user_id") or msg.get("author_id") or "")
+        if uid:
+            now = time.time()
+            with db() as con:
+                con.execute("""INSERT INTO member_stats(bot_id,chat_id,user_id,display_name,message_count,points,last_message_at,burst_count)
+ VALUES(?,?,?,?,1,(SELECT points_enabled FROM groups WHERE bot_id=? AND chat_id=?),?,1)
+ ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET
+ message_count=message_count+1,points=points+excluded.points,
+ burst_count=CASE WHEN ?-last_message_at<=5 THEN burst_count+1 ELSE 1 END,last_message_at=?""",
+                            (bot_id,chat_id,uid,str(msg.get("sender_name") or uid),bot_id,chat_id,now,now,now))
     # Reply-based moderation commands, restricted to verified group admins.
     if category == "group":
         command_text = str(text).strip()
@@ -353,6 +427,18 @@ def process_message(bot_id, token, update, msg, chat_id):
                 target_id = cached["user_id"]
                 target_name = target_name or cached["display_name"]
         target_name = target_name or str(target_id or "")
+        command = " ".join(command_text.replace("ي", "ی").replace("آمار‌", "آمار").split())
+        if command in STATS_COMMANDS:
+            me = str(msg.get("sender_id") or msg.get("user_id") or msg.get("author_id") or "")
+            try:
+                result = api(token, "sendMessage", {"chat_id": chat_id, "reply_to_message_id": str(message_id),
+                                                    "text": stats_reply(bot_id, token, chat_id, command, me, str(target_id or ""))})
+                if not api_ok(result):
+                    set_group_error(bot_id, chat_id, result)
+            except Exception as exc:
+                set_group_error(bot_id, chat_id, exc)
+                log.exception("Stats command failed")
+            return
         mute_match = re.fullmatch(r"سکوت\s+(\d+)\s*(دقیقه|ساعت)?", command_text)
         action = "warn" if command_text == "اخطار" else ("unmute" if command_text in ("رفع سکوت", "آزاد") else ("mute" if mute_match else ""))
         if action:
@@ -362,11 +448,7 @@ def process_message(bot_id, token, update, msg, chat_id):
             caller = msg.get("sender_id") or msg.get("user_id") or msg.get("author_id")
             caller_obj = msg.get("author_object") or msg.get("sender") or {}
             if not caller and isinstance(caller_obj, dict): caller = caller_obj.get("user_id") or caller_obj.get("id")
-            check = api(token, "getChatMember", {"chat_id":chat_id,"user_id":str(caller or "")})
-            data = check.get("data") or {}
-            member = data.get("chat_member") or data.get("member") or data if isinstance(data, dict) else {}
-            status = str(member.get("status") or member.get("member_status") or member.get("role") or "").lower() if isinstance(member, dict) else ""
-            if not api_ok(check) or status not in ("administrator","admin","creator","owner","groupadmin","group_admin"):
+            if not is_group_admin(bot_id, token, chat_id, str(caller or "")):
                 api(token, "sendMessage", {"chat_id":chat_id,"text":"این دستور فقط برای ادمین‌های گروه فعاله."})
                 return
             with db() as con:
@@ -526,11 +608,6 @@ def process_message(bot_id, token, update, msg, chat_id):
     if sender:
         now=time.time()
         with db() as con:
-            con.execute("""INSERT INTO member_stats(bot_id,chat_id,user_id,display_name,message_count,points,last_message_at,burst_count)
-                VALUES(?,?,?,?,1,?,?,1) ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET
-                display_name=excluded.display_name,message_count=message_count+1,points=points+excluded.points,
-                burst_count=CASE WHEN ?-last_message_at<=5 THEN burst_count+1 ELSE 1 END,last_message_at=?""",
-                (bot_id,chat_id,sender,display_name,int(bool(group["points_enabled"])),now,now,now))
             stat=con.execute("SELECT muted_until,burst_count FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",(bot_id,chat_id,sender)).fetchone()
         if stat and stat["muted_until"]>now:
             remove_message("سکوت موقت")
@@ -1195,8 +1272,9 @@ def chat_view(chat_id):
         owner_name=request.form.get("owner_name","").strip()[:100]
         owner_id=request.form.get("owner_id","").strip()[:100]
         owner_username=request.form.get("owner_username","").strip().lstrip("@")[:100]
+        admin_ids=request.form.get("admin_ids","").strip()[:3000]
         with db() as con:
-            con.execute("UPDATE groups SET owner_name=?,owner_id=?,owner_username=? WHERE id=?",(owner_name,owner_id,owner_username,chat_id))
+            con.execute("UPDATE groups SET owner_name=?,owner_id=?,owner_username=?,admin_ids=? WHERE id=?",(owner_name,owner_id,owner_username,admin_ids,chat_id))
         flash("اطلاعات مالک گروه ذخیره شد.", "success")
         return redirect(url_for("chat_view",chat_id=chat_id))
     page="""{% extends 'base.html' %}{% block content %}
@@ -1209,7 +1287,7 @@ def chat_view(chat_id):
 <div class="featureline"><label>{{label}}</label><select name="{{key}}"><option value="0" {{'selected' if not chat[key] else ''}}>خاموش</option><option value="1" {{'selected' if chat[key] else ''}}>روشن</option></select></div>{% endfor %}
 <label>ساعت شروع قفل</label><input name="lock_start" type="time" value="{{chat.lock_start or '23:00'}}"><label>ساعت پایان قفل</label><input name="lock_end" type="time" value="{{chat.lock_end or '07:00'}}"><label>متن خداحافظی (از {name} برای نام استفاده کن)</label><textarea name="goodbye_text" rows="2">{{chat.goodbye_text or '{name} از گروه خارج شد.'}}</textarea><button class="btn primary">ذخیره تنظیمات</button></form><a class="btn ghost" href="/groups/{{chat.id}}/stats">مشاهده آمار گروه</a></div>{% endif %}
 {% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">MANUAL MODERATION</div><h2>اخطار و سکوت دستی اعضا</h2><p>شناسه کاربری عضو را وارد کن. سکوت با حذف پیام‌های ارسالی تا پایان زمان تعیین‌شده اجرا می‌شود.</p><form method="post" action="/groups/{{chat.id}}/moderate"><label>شناسه کاربری عضو</label><input name="target_id" required maxlength="150" placeholder="شناسه کاربری روبیکا"><label>نام نمایشی (اختیاری)</label><input name="display_name" maxlength="100" placeholder="نام عضو"><label>مدت سکوت به دقیقه</label><input name="duration_minutes" type="number" min="1" max="43200" value="10"><div class="featureline"><button class="btn primary" name="action" value="warn">ثبت یک اخطار</button><button class="btn danger" name="action" value="mute">اعمال سکوت موقت</button><button class="btn ghost" name="action" value="unmute">رفع سکوت</button></div></form><small>مدت مجاز: ۱ دقیقه تا ۳۰ روز.</small></div>{% endif %}{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">DANGER ZONE</div><h2>حذف گروه</h2><p>گروه و تنظیماتش از پنل حذف می‌شود و ربات دیگر در آن فعالیتی نمی‌کند. ربات عضو گروه می‌ماند؛ برای فعال‌سازی دوباره، آن را از گروه حذف و دوباره اضافه کنید.</p><form method="post" action="/groups/{{chat.id}}/remove" onsubmit="return confirm('گروه حذف شود؟')"><button class="btn danger">حذف گروه</button></form></div>{% endif %}
-{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">GROUP OWNER</div><h2>اطلاعات مالک گروه</h2><p>روبیکا شناسه سازنده گروه را در پاسخ استاندارد getChat تضمین نمی‌کند؛ برای اینکه فرمان «مالک» دقیق جواب بدهد، اطلاعات مالک را یک‌بار اینجا ثبت کن.</p><form method="post"><label>نام مالک</label><input name="owner_name" value="{{chat.owner_name or ''}}" placeholder="نام نمایشی مالک"><label>شناسه کاربری (اختیاری)</label><input name="owner_id" value="{{chat.owner_id or ''}}" placeholder="شناسه عددی/متنی"><label>آیدی روبیکا (بدون @)</label><input name="owner_username" value="{{chat.owner_username or ''}}" placeholder="username"><button class="btn primary">ذخیره اطلاعات مالک</button></form></div>{% endif %}
+{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">GROUP OWNER</div><h2>اطلاعات مالک گروه</h2><p>روبیکا شناسه سازنده گروه را در پاسخ استاندارد getChat تضمین نمی‌کند؛ برای اینکه فرمان «مالک» دقیق جواب بدهد، اطلاعات مالک را یک‌بار اینجا ثبت کن.</p><form method="post"><label>نام مالک</label><input name="owner_name" value="{{chat.owner_name or ''}}" placeholder="نام نمایشی مالک"><label>شناسه کاربری (اختیاری)</label><input name="owner_id" value="{{chat.owner_id or ''}}" placeholder="شناسه عددی/متنی"><label>آیدی روبیکا (بدون @)</label><input name="owner_username" value="{{chat.owner_username or ''}}" placeholder="username"><label>آیدی ادمین‌ها (هر خط یکی؛ همان آیدی که دستور «آمارم» نشان می‌دهد)</label><textarea name="admin_ids" rows="4">{{chat.admin_ids or ''}}</textarea><button class="btn primary">ذخیره اطلاعات مالک</button></form></div>{% endif %}
 {% endblock %}"""
     return render_template_string(page,chat=chat)
 
