@@ -429,10 +429,10 @@ def process_message(bot_id, token, update, msg, chat_id):
         now=time.time()
         with db() as con:
             con.execute("""INSERT INTO member_stats(bot_id,chat_id,user_id,display_name,message_count,points,last_message_at,burst_count)
-                VALUES(?,?,?,?,1,1,?,1) ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET
-                display_name=excluded.display_name,message_count=message_count+1,points=points+1,
+                VALUES(?,?,?,?,1,?,?,1) ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET
+                display_name=excluded.display_name,message_count=message_count+1,points=points+excluded.points,
                 burst_count=CASE WHEN ?-last_message_at<=5 THEN burst_count+1 ELSE 1 END,last_message_at=?""",
-                (bot_id,chat_id,sender,display_name,now,now,now))
+                (bot_id,chat_id,sender,display_name,int(bool(group["points_enabled"])),now,now,now))
             stat=con.execute("SELECT muted_until,burst_count FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",(bot_id,chat_id,sender)).fetchone()
         if stat and stat["muted_until"]>now:
             remove_message("سکوت موقت")
@@ -448,7 +448,7 @@ def process_message(bot_id, token, update, msg, chat_id):
         if locked:
             remove_message("قفل زمان‌بندی‌شده گروه")
             return
-    if group["number_filter_enabled"] and re.search(r"(?<!\\d)(?:\\+?98|0)?9\\d{9}(?!\\d)",str(text)):
+    if group["number_filter_enabled"] and re.search(r"(?<!\d)(?:\+?98|0)?9\d{9}(?!\d)",str(text)):
         if remove_message("ارسال شماره تلفن",warn=bool(group["warning_enabled"])): return
     if group["mention_filter_enabled"] and ("@" in str(text) or msg.get("mentioned_user_ids")):
         if remove_message("منشن کردن اعضا",warn=bool(group["warning_enabled"])): return
