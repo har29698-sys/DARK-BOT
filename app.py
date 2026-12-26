@@ -214,7 +214,7 @@ def process_message(bot_id, token, update, msg, chat_id):
                 log.warning("Could not identify group owner for %s: %s", chat_id, exc)
         response = "مالک ربات Aryanhaa@"
         if category == "group":
-            response += "\\nمالک گروه: " + (owner_name or "شناسایی نشد")
+            response += "\nمالک گروه: " + (owner_name or "شناسایی نشد")
             if owner_id: response += " (" + owner_id + ")"
         payload = {"chat_id": chat_id, "text": response}
         target = owner_username or owner_id
