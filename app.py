@@ -206,24 +206,40 @@ def process_message(bot_id, token, update, msg, chat_id):
                 chat_data = data.get("chat") if isinstance(data, dict) else {}
                 if not isinstance(chat_data, dict) or not chat_data:
                     chat_data = data if isinstance(data, dict) else {}
-                owner = (chat_data.get("owner") or chat_data.get("creator") or
-                         chat_data.get("owner_user") or chat_data.get("creator_user") or {})
-                if not isinstance(owner, dict): owner = {}
-                owner_id = str(chat_data.get("owner_id") or chat_data.get("creator_id") or
-                               owner.get("user_id") or owner.get("id") or "")
-                owner_username = str(owner.get("username") or chat_data.get("owner_username") or "")
-                owner_name = str(owner.get("first_name") or owner.get("name") or owner.get("title") or
-                                 chat_data.get("owner_name") or owner_username or owner_id or "")
+                # Rubika deployments may expose creator data under different names.
+                sources = [chat_data, update, msg]
+                for source in list(sources):
+                    if isinstance(source, dict):
+                        for key in ("owner", "creator", "group_owner", "owner_user", "creator_user", "admin"):
+                            value = source.get(key)
+                            if isinstance(value, dict): sources.append(value)
+                id_keys = ("owner_id", "creator_id", "group_owner_id", "owner_user_id", "creator_user_id")
+                name_keys = ("owner_name", "creator_name", "group_owner_name")
+                for source in sources:
+                    if not isinstance(source, dict): continue
+                    owner_id = owner_id or str(next((source.get(k) for k in id_keys if source.get(k)), "") or "")
+                    owner_username = owner_username or str(source.get("username") or source.get("owner_username") or "")
+                    owner_name = owner_name or str(next((source.get(k) for k in name_keys if source.get(k)), "") or "")
+                    if source.get("is_creator") or str(source.get("status", "")).lower() in ("creator", "owner"):
+                        owner_id = owner_id or str(source.get("user_id") or source.get("id") or "")
+                        owner_name = owner_name or str(source.get("first_name") or source.get("name") or "")
+                if not owner_name:
+                    owner_name = owner_username or owner_id
+                log.info("Owner lookup chat=%s found_id=%s found_username=%s chat_fields=%s",
+                         chat_id, bool(owner_id), bool(owner_username), sorted(chat_data.keys()) if isinstance(chat_data, dict) else [])
             except Exception as exc:
                 log.warning("Could not identify group owner for %s: %s", chat_id, exc)
-        response = "مالک ربات Aryanhaa@"
+        response = "مالک ربات : Aryanhaa@"
         if category == "group":
-            response += "\nمالک گروه: " + (owner_name or "شناسایی نشد")
-            if owner_id: response += " (" + owner_id + ")"
+            response += "\nمالک گروه : " + (owner_name or "شناسایی نشد")
         payload = {"chat_id": chat_id, "text": response}
-        target = owner_username or owner_id
-        if target:
-            payload["inline_keyboard"] = [[{"text": "رفتن به پیوی مالک گروه", "url": "https://rubika.ir/" + target.lstrip("@")}]]
+        # Only create a profile link when Rubika actually returns a public username.
+        if owner_username:
+            payload["inline_keypad"] = {"rows": [{"buttons": [{
+                "id": "group_owner_profile", "type": "Link",
+                "button_text": "رفتن به پیوی مالک گروه",
+                "button_link": "https://rubika.ir/" + owner_username.lstrip("@")
+            }]}]}
         try:
             result = api(token, "sendMessage", payload)
             if not api_ok(result):
