@@ -21,7 +21,7 @@ app.secret_key = APP_SECRET
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                   SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE", "0") == "1",
                   MAX_CONTENT_LENGTH=2 * 1024 * 1024)
-logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
+logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), force=True)
 log = logging.getLogger("darkbot")
 log.info("Database path: %s | Railway volume: %s", os.path.abspath(DB), bool(VOLUME_PATH))
 if not VOLUME_PATH:
