@@ -249,9 +249,14 @@ def process_event(bot_id, token, update, chat_id):
     departed = []
     for member in candidates:
         status = str(member.get("status") or member.get("member_status") or "").lower()
-        name = str(member.get("first_name") or member.get("name") or member.get("username") or "یکی از اعضا").strip()
-        if status in ("left", "kicked", "banned"): departed.append(name)
+        name = str(member.get("first_name") or member.get("name") or member.get("username") or "").strip()
+        if status in ("left", "kicked", "banned"): departed.append(name or "یکی از اعضا")
         elif name: names.append(name)
+    # EventData-only updates may identify the join event but omit member details.
+    if event_type in ("AddedGroupMembers", "JoinedGroupByLink") and not names:
+        names = ["دوست جدید"]
+    log.info("EventData received bot=%s event_type=%s chat_id=%s members=%s",
+             bot_id, event_type or "unknown", chat_id, len(candidates))
     if departed and chat_id:
         with db() as con:
             g=con.execute("SELECT chat_type,goodbye_enabled,goodbye_text FROM groups WHERE bot_id=? AND chat_id=?",(bot_id,chat_id)).fetchone()
