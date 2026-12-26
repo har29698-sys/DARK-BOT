@@ -448,7 +448,7 @@ def login():
         with db() as con:
             user = con.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
         if not user:
-            flash("این نام کاربری وجود ندارد. برای ساخت یا فعال‌سازی حساب با پشتیبانی پیام بده.", "error")
+            return redirect(url_for("support", reason="missing"))
         elif not check_password_hash(user["password_hash"], password):
             flash("رمز عبور اشتباه است.", "error")
         elif not user["is_active"]:
@@ -472,7 +472,7 @@ def support():
     messages = {
         "expired": "اشتراک این حساب به پایان رسیده است.",
         "disabled": "این حساب توسط مدیر غیرفعال شده است.",
-        "missing": "برای استفاده از پنل، ابتدا باید حساب کاربری برای شما ساخته و فعال شود."
+        "missing": "این نام کاربری وجود ندارد. برای ساخت و فعال‌سازی حساب با پشتیبانی پیام بدهید."
     }
     message = messages.get(reason, "برای هرگونه سؤال، خرید اشتراک یا فعال‌سازی حساب با پشتیبانی در ارتباط باشید.")
     page = """{% extends 'base.html' %}{% block content %}
