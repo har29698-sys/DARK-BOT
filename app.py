@@ -976,6 +976,30 @@ def group_stats(group_id):
     page="""{% extends 'base.html' %}{% block content %}<div class="pagehead"><div><div class="eyebrow">GROUP ANALYTICS</div><h1>آمار {{g.title}}</h1><p>۲۰ عضو فعال برتر بر اساس امتیاز پیام‌ها</p></div><a class="btn ghost" href="/chats/{{g.id}}/view">بازگشت</a></div><div class="panel"><div class="featureline"><b>پیام‌های حذف‌شده</b><strong>{{g.deleted_count}}</strong></div>{% for m in members %}<div class="featureline"><span>{{m.display_name}}</span><span>{{m.message_count}} پیام · {{m.points}} امتیاز · {{m.warnings}} اخطار</span></div>{% else %}<div class="empty">هنوز آماری ثبت نشده.</div>{% endfor %}</div>{% endblock %}"""
     return render_template_string(page,g=g,members=members)
 
+
+@app.route("/admin/tickets")
+@login_required
+def admin_tickets():
+    with db() as con:
+        me=con.execute("SELECT is_admin FROM users WHERE id=?",(session["user_id"],)).fetchone()
+        if not me or not me["is_admin"]: return "دسترسی غیرمجاز",403
+        tickets=con.execute("SELECT t.*,u.username FROM support_tickets t JOIN users u ON u.id=t.user_id ORDER BY CASE WHEN t.status='open' THEN 0 ELSE 1 END,t.id DESC").fetchall()
+    page="""{% extends 'base.html' %}{% block content %}<div class="pagehead"><div><div class="eyebrow">SUPPORT INBOX</div><h1>تیکت‌های کاربران</h1></div><a class="btn ghost" href="/admin">بازگشت</a></div>{% for t in tickets %}<div class="panel"><div class="featureline"><b>#{{t.id}} · {{t.subject}}</b><span>{{t.username}} · {{t.created_at}} · {{t.status}}</span></div><p>{{t.body}}</p>{% if t.admin_reply %}<div class="featureline"><b>پاسخ قبلی شما</b></div><p>{{t.admin_reply}}</p>{% endif %}<form method="post" action="/admin/tickets/{{t.id}}/reply"><label>پاسخ به کاربر</label><textarea name="reply" rows="3" maxlength="3000" required>{{t.admin_reply or ''}}</textarea><button class="btn primary">ارسال پاسخ</button></form></div>{% else %}<div class="panel">هنوز تیکتی ثبت نشده.</div>{% endfor %}{% endblock %}"""
+    return render_template_string(page,tickets=tickets)
+
+@app.route("/admin/tickets/<int:ticket_id>/reply",methods=["POST"])
+@login_required
+def admin_ticket_reply(ticket_id):
+    reply=request.form.get("reply","").strip()[:3000]
+    with db() as con:
+        me=con.execute("SELECT is_admin FROM users WHERE id=?",(session["user_id"],)).fetchone()
+        if not me or not me["is_admin"]: return "دسترسی غیرمجاز",403
+        ticket=con.execute("SELECT id FROM support_tickets WHERE id=?",(ticket_id,)).fetchone()
+        if not ticket: return "تیکت پیدا نشد.",404
+        if reply: con.execute("UPDATE support_tickets SET admin_reply=?,reply_at=CURRENT_TIMESTAMP,status='closed' WHERE id=?",(reply,ticket_id))
+    flash("پاسخ تیکت ثبت شد.","success")
+    return redirect(url_for("admin_tickets"))
+
 @app.route("/tickets",methods=["GET","POST"])
 @login_required
 def tickets_page():
@@ -986,7 +1010,7 @@ def tickets_page():
             flash("تیکت ثبت شد.","success"); return redirect(url_for("tickets_page"))
         flash("عنوان و متن تیکت الزامی است.","error")
     with db() as con: tickets=con.execute("SELECT * FROM support_tickets WHERE user_id=? ORDER BY id DESC",(session["user_id"],)).fetchall()
-    page="""{% extends 'base.html' %}{% block content %}<div class="pagehead"><div><div class="eyebrow">SUPPORT CENTER</div><h1>تیکت پشتیبانی</h1></div><a class="btn ghost" href="/dashboard">داشبورد</a></div><div class="panel"><form method="post"><label>عنوان</label><input name="subject" required maxlength="120"><label>متن پیام</label><textarea name="body" rows="4" required maxlength="3000"></textarea><button class="btn primary">ثبت تیکت</button></form></div><div class="panel"><h2>تیکت‌های من</h2>{% for t in tickets %}<div class="featureline"><b>#{{t.id}} · {{t.subject}}</b><span class="pill {{'on' if t.status=='open' else 'off'}}">{{'باز' if t.status=='open' else 'بسته'}}</span></div><p>{{t.body}}</p>{% else %}<div class="empty">تیکتی ثبت نکردی.</div>{% endfor %}</div>{% endblock %}"""
+    page="""{% extends 'base.html' %}{% block content %}<div class="pagehead"><div><div class="eyebrow">SUPPORT CENTER</div><h1>تیکت پشتیبانی</h1></div><a class="btn ghost" href="/dashboard">داشبورد</a></div><div class="panel"><form method="post"><label>عنوان</label><input name="subject" required maxlength="120"><label>متن پیام</label><textarea name="body" rows="4" required maxlength="3000"></textarea><button class="btn primary">ثبت تیکت</button></form></div><div class="panel"><h2>تیکت‌های من</h2>{% for t in tickets %}<div class="featureline"><b>#{{t.id}} · {{t.subject}}</b><span class="pill {{'on' if t.status=='open' else 'off'}}">{{'باز' if t.status=='open' else 'بسته'}}</span></div><p>{{t.body}}</p>{% if t.admin_reply %}<div class="featureline"><b>پاسخ پشتیبانی</b><span>{{t.reply_at}}</span></div><p>{{t.admin_reply}}</p>{% endif %}{% else %}<div class="empty">تیکتی ثبت نکردی.</div>{% endfor %}</div>{% endblock %}"""
     return render_template_string(page,tickets=tickets)
 
 @app.route("/groups/<int:group_id>/leave", methods=["POST"])
