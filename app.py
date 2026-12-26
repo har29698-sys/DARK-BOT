@@ -34,6 +34,7 @@ LINK_RE = re.compile(r"""(?ix)
       (?:/[^\s<>()]*)?
 """)
 URL_CLEAN_RE = re.compile(r"[.,!?،؛:]+$")
+DEFAULT_KEYWORDS = [["سلام","سلام! خوش اومدی 🌹"],["درود","درود بر تو!"],["خوبی","ممنون، تو خوبی؟"],["چطوری","خوبم، ممنون"],["چه خبر","سلامتی، از تو چه خبر؟"],["مرسی","خواهش می‌کنم ❤️"],["ممنون","قربونت"],["خوبم","خدا رو شکر"],["عالی","چه خوب!"],["خسته نباشی","سلامت باشی"],["شب بخیر","شب تو آروم"],["صبح بخیر","صبح تو بخیر"],["عصر بخیر","عصر تو بخیر"],["خداحافظ","به سلامت"],["فعلا","به امید دیدار"],["😂","😂😂"],["🤣","🤣❤️"],["❤️","❤️🌹"],["عشقی","خودت عشقی"],["دمت گرم","قربون مرامت"],["ببخشید","اشکالی نداره"],["کجایی","همین‌جام"],["کی هستی","من ربات این گروه‌ام 🤖"],["اسمت چیه","من دستیار گروه‌ام 🤖"],["چیکار میکنی","اینجام تا جواب بدم"],["حوصلم سر رفت","یه گپ دوستانه بزنیم"],["تنهایی","اینجا که تنها نیستی 😄"],["آفرین","ممنون از لطفت"],["تبریک","مبارکت باشه 🎉"],["تولدت مبارک","تولدت مبارک 🎂"],["دوستت دارم","محبت داری ❤️"],["قربونت","زنده باشی"],["فدات","سلامت باشی"],["جانم","جان دلت؟"],["بله","در خدمتم"],["نه","باشه"],["باشه","چشم"],["اوکی","عالیه 👌"],["چرا","شاید یه دلیل خوب داره"],["واقعا","آره، همین‌طوره"],["شوخی کردم","😂 اشکالی نداره"],["خوابم میاد","استراحت کن، شبت آروم"],["گرسنمه","نوش جان 😄"],["کسی هست","آره، من اینجام"],["ربات","بله، در خدمتم"],["گروه","به جمع‌مون خوش اومدی 🌹"],["لینک","لینک‌ها برای امنیت گروه کنترل می‌شن"],["خوش اومدی","ممنون از محبتت"],["سلامتی","سلامت باشی"],["قشنگه","ممنون از نظرت 🌹"]]
 
 workers, workers_lock = {}, threading.RLock()
 _started = False
@@ -64,6 +65,7 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
             chat_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', chat_type TEXT DEFAULT '',
             antilink_enabled INTEGER NOT NULL DEFAULT 0, auto_reply_enabled INTEGER NOT NULL DEFAULT 0,
+            welcome_enabled INTEGER NOT NULL DEFAULT 0, welcome_text TEXT NOT NULL DEFAULT 'سلام {name}، به گروه خوش اومدی 🌹',
             last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             deleted_count INTEGER NOT NULL DEFAULT 0, last_error TEXT,
             UNIQUE(bot_id, chat_id))""")
@@ -83,13 +85,20 @@ def init_db():
         else: log.warning("Set ADMIN_USERNAME and ADMIN_PASSWORD in Railway.")
         for table, additions in {
             "bots": [("last_error", "TEXT"), ("last_seen", "TIMESTAMP"), ("offset_id", "TEXT")],
-            "groups": [("chat_type", "TEXT DEFAULT ''"), ("auto_reply_enabled", "INTEGER NOT NULL DEFAULT 0"), ("deleted_count", "INTEGER NOT NULL DEFAULT 0"),
+            "groups": [("chat_type", "TEXT DEFAULT ''"), ("auto_reply_enabled", "INTEGER NOT NULL DEFAULT 0"), ("welcome_enabled", "INTEGER NOT NULL DEFAULT 0"), ("welcome_text", "TEXT NOT NULL DEFAULT 'سلام {name}، به گروه خوش اومدی 🌹'"), ("deleted_count", "INTEGER NOT NULL DEFAULT 0"),
                        ("last_error", "TEXT"), ("last_seen", "TIMESTAMP"), ("owner_id", "TEXT"), ("owner_name", "TEXT"), ("owner_username", "TEXT")],
         }.items():
             cols = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
             for name, kind in additions:
                 if name not in cols:
                     con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+
+        empty_bots = con.execute("SELECT id FROM bots WHERE id NOT IN (SELECT bot_id FROM bot_keywords)").fetchall()
+        for b in empty_bots:
+            con.executemany("INSERT OR IGNORE INTO bot_keywords(bot_id,trigger_word,reply_text) VALUES(?,?,?)", [(b["id"],w,r) for w,r in DEFAULT_KEYWORDS])
+
+def seed_bot_keywords(con, bot_id):
+    con.executemany("INSERT OR IGNORE INTO bot_keywords(bot_id,trigger_word,reply_text) VALUES(?,?,?)", [(bot_id,w,r) for w,r in DEFAULT_KEYWORDS])
 
 def subscription_days(user):
     if not user or not user["subscription_end"]: return None
@@ -185,13 +194,43 @@ def discover_group(bot_id, token, chat_id, update, message):
     return category
 
 def process_event(bot_id, token, update, chat_id):
-    """Register or remove a chat when the bot joins, leaves or gets new permissions."""
+    """Register chat events and welcome newly joined members."""
     event = update.get("event_data") or {}
-    if event.get("type") == "BotRemoved":
+    event_type = str(event.get("type") or update.get("type") or "")
+    if event_type == "BotRemoved":
         with db() as con:
             con.execute("DELETE FROM groups WHERE bot_id=? AND chat_id=?", (bot_id, chat_id))
-    elif event.get("type") in ("BotJoined", "BotPermissionsChanged"):
+        return
+    if event_type in ("BotJoined", "BotPermissionsChanged"):
         discover_group(bot_id, token, chat_id, update, {})
+    candidates = []
+    for src in (event, update):
+        if not isinstance(src, dict): continue
+        for key in ("new_chat_member", "new_member", "member", "user", "new_user", "joined_user"):
+            val = src.get(key)
+            if isinstance(val, dict): candidates.append(val)
+        for key in ("new_members", "members"):
+            val = src.get(key)
+            if isinstance(val, list): candidates.extend(x for x in val if isinstance(x, dict))
+    names = []
+    for member in candidates:
+        status = str(member.get("status") or member.get("member_status") or "").lower()
+        if status in ("left", "kicked", "banned"): continue
+        name = member.get("first_name") or member.get("name") or member.get("username")
+        if name: names.append(str(name).strip())
+    if not chat_id or not names or event_type.lower() not in ("chatmemberupdated", "memberjoined", "userjoined", "newmember", "chatmemberjoined"):
+        return
+    with db() as con:
+        group = con.execute("SELECT chat_type,welcome_enabled,welcome_text FROM groups WHERE bot_id=? AND chat_id=?", (bot_id,chat_id)).fetchone()
+    if not group or str(group["chat_type"]).lower() != "group" or not group["welcome_enabled"]: return
+    template = group["welcome_text"] or "سلام {name}، به گروه خوش اومدی 🌹"
+    for name in names:
+        try:
+            result = api(token, "sendMessage", {"chat_id":chat_id,"text":template.replace("{name}",name).replace("{username}",name)})
+            if not api_ok(result): set_group_error(bot_id,chat_id,result.get("description") or result.get("message") or str(result))
+        except Exception as exc:
+            set_group_error(bot_id,chat_id,exc)
+            log.exception("Welcome message failed")
 
 def process_message(bot_id, token, update, msg, chat_id):
     if not chat_id:
@@ -524,8 +563,8 @@ def add_bot():
         flash("بررسی توکن ناموفق بود: " + str(exc)[:180], "error")
         return redirect(url_for("dashboard"))
     with db() as con:
-        con.execute("INSERT INTO bots(user_id,name,token) VALUES(?,?,?)",
-                    (session["user_id"], name, token))
+        cur=con.execute("INSERT INTO bots(user_id,name,token) VALUES(?,?,?)", (session["user_id"], name, token))
+        seed_bot_keywords(con, cur.lastrowid)
     flash("ربات با موفقیت اضافه شد. آن را در گروه ادمین کن و سپس روشن کن.", "success")
     return redirect(url_for("dashboard"))
 
@@ -567,6 +606,25 @@ def add_keyword(bot_id):
                 con.execute("INSERT INTO bot_keywords(bot_id,trigger_word,reply_text) VALUES(?,?,?)",(bot_id,trigger,reply))
                 flash("کلمه و پاسخ ذخیره شد.","success")
             except sqlite3.IntegrityError: flash("این کلمه قبلاً برای این ربات ثبت شده است.","error")
+    return redirect(url_for("keywords_page"))
+
+@app.route("/bots/<int:bot_id>/keywords/<int:keyword_id>/edit", methods=["POST"])
+@login_required
+def edit_keyword(bot_id, keyword_id):
+    trigger=request.form.get("trigger_word","").strip()[:80]
+    reply=request.form.get("reply_text","").strip()[:1000]
+    with db() as con:
+        bot=con.execute("SELECT id FROM bots WHERE id=? AND user_id=?",(bot_id,session["user_id"])).fetchone()
+        if not bot: return "ربات پیدا نشد.",404
+        rule=con.execute("SELECT id FROM bot_keywords WHERE id=? AND bot_id=?",(keyword_id,bot_id)).fetchone()
+        if not rule: return "کلمه پیدا نشد.",404
+        if not trigger or not reply: flash("کلمه و پاسخ را وارد کن.","error")
+        elif trigger.casefold()=="مالک": flash("کلمه مالک رزرو شده است.","error")
+        else:
+            try:
+                con.execute("UPDATE bot_keywords SET trigger_word=?,reply_text=? WHERE id=? AND bot_id=?",(trigger,reply,keyword_id,bot_id))
+                flash("کلمه و پاسخ ویرایش شد.","success")
+            except sqlite3.IntegrityError: flash("این کلمه قبلاً ثبت شده است.","error")
     return redirect(url_for("keywords_page"))
 
 @app.route("/bots/<int:bot_id>/keywords/<int:keyword_id>/delete", methods=["POST"])
@@ -668,6 +726,22 @@ def toggle_auto_reply(chat_id):
     flash("پاسخ‌گویی خودکار فعال شد." if enabled else "پاسخ‌گویی خودکار خاموش شد.", "success")
     return redirect(url_for("dashboard"))
 
+
+@app.route("/groups/<int:group_id>/welcome/toggle", methods=["POST"])
+@login_required
+def toggle_group_welcome(group_id):
+    welcome_text=request.form.get("welcome_text","").strip()[:1000]
+    with db() as con:
+        group=con.execute("""SELECT g.*,b.enabled AS bot_enabled FROM groups g JOIN bots b ON b.id=g.bot_id WHERE g.id=? AND b.user_id=? AND LOWER(g.chat_type)='group'""",(group_id,session["user_id"])).fetchone()
+        if not group: return "گروه پیدا نشد.",404
+        if not group["bot_enabled"]:
+            flash("ابتدا خود ربات را روشن کن.","error")
+            return redirect(url_for("chat_view",chat_id=group_id))
+        enabled=not bool(group["welcome_enabled"])
+        if not welcome_text: welcome_text=group["welcome_text"] or "سلام {name}، به گروه خوش اومدی 🌹"
+        con.execute("UPDATE groups SET welcome_enabled=?,welcome_text=? WHERE id=?",(int(enabled),welcome_text,group_id))
+    flash("خوش‌آمدگویی فعال شد." if enabled else "خوش‌آمدگویی خاموش شد.","success")
+    return redirect(url_for("chat_view",chat_id=group_id))
 
 @app.route("/groups/<int:group_id>/leave", methods=["POST"])
 @login_required
@@ -828,7 +902,7 @@ def chat_view(chat_id):
     page="""{% extends 'base.html' %}{% block content %}
 <div class="pagehead"><div><div class="eyebrow">CHAT SETTINGS</div><h1>{{chat.title}}</h1><p>{{chat.bot_name}} · {{'گروه' if chat.chat_type|lower=='group' else 'گفتگوی خصوصی'}}</p></div><a class="btn ghost" href="/bots/{{chat.bot_id}}/view">بازگشت به ربات</a></div>
 <div class="panel"><div class="eyebrow">AUTOMATIONS</div><h2>تنظیمات این گفتگو</h2><div class="featureline"><span>ضد لینک</span><span class="pill {{'on' if chat.antilink_enabled else 'off'}}">{{'فعال' if chat.antilink_enabled else 'خاموش'}}</span><form method="post" action="/groups/{{chat.id}}/toggle"><button class="btn {{'danger' if chat.antilink_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.antilink_enabled else 'روشن کردن'}}</button></form></div>
-<div class="featureline"><span>پاسخ‌گویی خودکار</span><span class="pill {{'on' if chat.auto_reply_enabled else 'off'}}">{{'فعال' if chat.auto_reply_enabled else 'خاموش'}}</span><form method="post" action="{{'/groups/' ~ chat.id ~ '/auto-reply/toggle' if chat.chat_type|lower=='group' else '/chats/' ~ chat.id ~ '/auto-reply/toggle'}}"><button class="btn {{'danger' if chat.auto_reply_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.auto_reply_enabled else 'روشن کردن'}}</button></form></div></div>
+<div class="featureline"><span>پاسخ‌گویی خودکار</span><span class="pill {{'on' if chat.auto_reply_enabled else 'off'}}">{{'فعال' if chat.auto_reply_enabled else 'خاموش'}}</span><form method="post" action="{{'/groups/' ~ chat.id ~ '/auto-reply/toggle' if chat.chat_type|lower=='group' else '/chats/' ~ chat.id ~ '/auto-reply/toggle'}}"><button class="btn {{'danger' if chat.auto_reply_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.auto_reply_enabled else 'روشن کردن'}}</button></form><div class="featureline"><span>خوش‌آمدگویی اعضای جدید</span><span class="pill {{'on' if chat.welcome_enabled else 'off'}}">{{'فعال' if chat.welcome_enabled else 'خاموش'}}</span><form method="post" action="/groups/{{chat.id}}/welcome/toggle"><input type="hidden" name="welcome_text" value="{{chat.welcome_text or 'سلام {name}، به گروه خوش اومدی 🌹'}}"><button class="btn {{'danger' if chat.welcome_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.welcome_enabled else 'روشن کردن'}}</button></form></div><form method="post" action="/groups/{{chat.id}}/welcome/toggle"><label>متن خوش‌آمدگویی؛ برای نام عضو از {name} استفاده کن</label><textarea name="welcome_text" rows="3" maxlength="1000">{{chat.welcome_text or 'سلام {name}، به گروه خوش اومدی 🌹'}}</textarea><button class="btn primary">ذخیره متن</button></form></div>
 <div class="panel"><div class="eyebrow">MESSAGE</div><h2>ارسال پیام به این گفتگو</h2><form method="post" action="/bots/{{chat.bot_id}}/send"><input type="hidden" name="chat_id" value="{{chat.chat_id}}"><textarea name="text" rows="4" required placeholder="متن پیام را بنویس..."></textarea><button class="btn primary">ارسال پیام</button></form></div>
 {% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">GROUP OWNER</div><h2>اطلاعات مالک گروه</h2><p>روبیکا شناسه سازنده گروه را در پاسخ استاندارد getChat تضمین نمی‌کند؛ برای اینکه فرمان «مالک» دقیق جواب بدهد، اطلاعات مالک را یک‌بار اینجا ثبت کن.</p><form method="post"><label>نام مالک</label><input name="owner_name" value="{{chat.owner_name or ''}}" placeholder="نام نمایشی مالک"><label>شناسه کاربری (اختیاری)</label><input name="owner_id" value="{{chat.owner_id or ''}}" placeholder="شناسه عددی/متنی"><label>آیدی روبیکا (بدون @)</label><input name="owner_username" value="{{chat.owner_username or ''}}" placeholder="username"><button class="btn primary">ذخیره اطلاعات مالک</button></form></div>{% endif %}
 {% endblock %}"""
