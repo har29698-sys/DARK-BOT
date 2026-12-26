@@ -114,6 +114,9 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             subject TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
+        ticket_cols={r["name"] for r in con.execute("PRAGMA table_info(support_tickets)")}
+        for name,kind in [("admin_reply","TEXT"),("reply_at","TIMESTAMP")]:
+            if name not in ticket_cols: con.execute(f"ALTER TABLE support_tickets ADD COLUMN {name} {kind}")
         empty_bots = con.execute("SELECT id FROM bots WHERE id NOT IN (SELECT bot_id FROM bot_keywords)").fetchall()
         for b in empty_bots:
             con.executemany("INSERT OR IGNORE INTO bot_keywords(bot_id,trigger_word,reply_text) VALUES(?,?,?)", [(b["id"],w,r) for w,r in DEFAULT_KEYWORDS])
@@ -288,8 +291,56 @@ def process_message(bot_id, token, update, msg, chat_id):
                     except Exception as exc:
                         set_group_error(bot_id,chat_id,exc)
                         log.exception("Welcome service-message failed")
+
     message_id = msg.get("message_id")
     text = msg.get("text") or msg.get("caption") or ""
+
+    # Reply-based moderation commands, restricted to verified group admins.
+    if category == "group":
+        command_text = str(text).strip()
+        reply_obj = msg.get("reply_to_message") or msg.get("replied_to_message") or msg.get("reply_message") or {}
+        if not isinstance(reply_obj, dict): reply_obj = {}
+        target_author = reply_obj.get("author_object") or reply_obj.get("sender") or {}
+        target_id = reply_obj.get("sender_id") or reply_obj.get("user_id") or reply_obj.get("author_id")
+        if not target_id and isinstance(target_author, dict):
+            target_id = target_author.get("user_id") or target_author.get("id")
+        target_name = (target_author.get("first_name") or target_author.get("name") or target_author.get("username")) if isinstance(target_author, dict) else ""
+        target_name = target_name or reply_obj.get("sender_name") or str(target_id or "")
+        mute_match = re.fullmatch(r"سکوت\s+(\d+)\s*(دقیقه|ساعت)?", command_text)
+        action = "warn" if command_text == "اخطار" else ("unmute" if command_text in ("رفع سکوت", "آزاد") else ("mute" if mute_match else ""))
+        if action:
+            if not target_id:
+                api(token, "sendMessage", {"chat_id":chat_id,"text":"برای اجرای دستور، روی پیام عضو ریپلای کن."})
+                return
+            caller = msg.get("sender_id") or msg.get("user_id") or msg.get("author_id")
+            caller_obj = msg.get("author_object") or msg.get("sender") or {}
+            if not caller and isinstance(caller_obj, dict): caller = caller_obj.get("user_id") or caller_obj.get("id")
+            check = api(token, "getChatMember", {"chat_id":chat_id,"user_id":str(caller or "")})
+            data = check.get("data") or {}
+            member = data.get("chat_member") or data.get("member") or data if isinstance(data, dict) else {}
+            status = str(member.get("status") or member.get("member_status") or member.get("role") or "").lower() if isinstance(member, dict) else ""
+            if not api_ok(check) or status not in ("administrator","admin","creator","owner","groupadmin","group_admin"):
+                api(token, "sendMessage", {"chat_id":chat_id,"text":"این دستور فقط برای ادمین‌های گروه فعاله."})
+                return
+            with db() as con:
+                if action == "warn":
+                    con.execute("INSERT INTO member_stats(bot_id,chat_id,user_id,display_name,warnings) VALUES(?,?,?,?,1) ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET warnings=warnings+1,display_name=excluded.display_name",(bot_id,chat_id,str(target_id),str(target_name)))
+                    count=con.execute("SELECT warnings FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",(bot_id,chat_id,str(target_id))).fetchone()["warnings"]
+                    answer="⚠️ به "+str(target_name)+" اخطار داده شد. مجموع اخطارها: "+str(count)
+                elif action == "mute":
+                    minutes=int(mute_match.group(1))
+                    if mute_match.group(2) == "ساعت": minutes *= 60
+                    if minutes < 1 or minutes > 43200:
+                        api(token,"sendMessage",{"chat_id":chat_id,"text":"مدت سکوت باید بین ۱ دقیقه تا ۳۰ روز باشه."})
+                        return
+                    con.execute("INSERT INTO member_stats(bot_id,chat_id,user_id,display_name,muted_until) VALUES(?,?,?,?,?) ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET muted_until=excluded.muted_until,display_name=excluded.display_name",(bot_id,chat_id,str(target_id),str(target_name),time.time()+minutes*60))
+                    answer="🔇 "+str(target_name)+" به مدت "+str(minutes)+" دقیقه سکوت شد."
+                else:
+                    con.execute("UPDATE member_stats SET muted_until=0 WHERE bot_id=? AND chat_id=? AND user_id=?",(bot_id,chat_id,str(target_id)))
+                    answer="🔊 سکوت "+str(target_name)+" برداشته شد."
+            api(token,"sendMessage",{"chat_id":chat_id,"text":answer})
+            return
+
 
     # Fixed owner command, reserved from user-defined keyword rules.
     if str(text).strip().casefold() == "مالک":
