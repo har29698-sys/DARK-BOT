@@ -218,7 +218,7 @@ def process_event(bot_id, token, update, chat_id):
         if status in ("left", "kicked", "banned"): continue
         name = member.get("first_name") or member.get("name") or member.get("username")
         if name: names.append(str(name).strip())
-    if not chat_id or not names or event_type.lower() not in ("chatmemberupdated", "memberjoined", "userjoined", "newmember", "chatmemberjoined"):
+    if not chat_id or not names:
         return
     with db() as con:
         group = con.execute("SELECT chat_type,welcome_enabled,welcome_text FROM groups WHERE bot_id=? AND chat_id=?", (bot_id,chat_id)).fetchone()
@@ -580,7 +580,7 @@ def keywords_page():
             JOIN bots b ON b.id=k.bot_id WHERE b.user_id=? ORDER BY k.id DESC""",
             (session["user_id"],)).fetchall()
     page = """{% extends 'base.html' %}{% block content %}
-<div class="topline"><div><div class="eyebrow">AUTO REPLIES</div><h1>مدیریت <span>کلمات</span></h1><p>کلمات و پاسخ‌ها در پایگاه داده ذخیره می‌شوند.</p></div><a class="ghost" href="/dashboard">بازگشت به داشبورد</a></div>
+<div class="topline"><div><div class="eyebrow">AUTO REPLIES</div><h1>مدیریت <span>کلمات</span></h1><p>برای هر ربات ۵۰ کلمه آماده وجود دارد؛ کلمه‌ها و پاسخ‌ها را می‌توانی ویرایش یا حذف کنی.</p></div><a class="ghost" href="/dashboard">بازگشت به داشبورد</a></div>
 {% for bot in bots %}<section class="card groups"><div class="eyebrow">BOT</div><h2>{{bot.name}}</h2>
 <form method="post" action="/bots/{{bot.id}}/keywords/add" class="grid">
 <div><label>کلمه ورودی</label><input name="trigger_word" required maxlength="80" placeholder="مثلاً خوبم"></div>
@@ -588,7 +588,7 @@ def keywords_page():
 <button class="primary">ذخیره کلمه</button></form>
 {% set bot_rules = keywords|selectattr('bot_id','equalto',bot.id)|list %}
 {% if bot_rules %}<div class="tablewrap"><table><thead><tr><th>کلمه</th><th>پاسخ</th><th>عملیات</th></tr></thead><tbody>
-{% for k in bot_rules %}<tr><td>{{k.trigger_word}}</td><td>{{k.reply_text}}</td><td><form method="post" action="/bots/{{bot.id}}/keywords/{{k.id}}/delete" onsubmit="return confirm('این کلمه حذف شود؟')"><button class="delete">حذف</button></form></td></tr>{% endfor %}
+{% for k in bot_rules %}<tr><td colspan="3"><form method="post" action="/bots/{{bot.id}}/keywords/{{k.id}}/edit" class="grid"><input name="trigger_word" value="{{k.trigger_word}}" required maxlength="80"><input name="reply_text" value="{{k.reply_text}}" required maxlength="1000"><button class="primary">ذخیره ویرایش</button></form><form method="post" action="/bots/{{bot.id}}/keywords/{{k.id}}/delete" onsubmit="return confirm('این کلمه حذف شود؟')"><button class="delete">حذف</button></form></td></tr>{% endfor %}
 </tbody></table></div>{% else %}<div class="empty">برای این ربات هنوز کلمه‌ای ثبت نشده است.</div>{% endif %}</section>
 {% else %}<section class="card"><div class="empty">ابتدا از داشبورد یک ربات اضافه کن.</div></section>{% endfor %}
 {% endblock %}"""
