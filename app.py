@@ -881,6 +881,40 @@ def save_group_features(group_id):
     flash("تنظیمات قابلیت‌های گروه ذخیره شد.","success")
     return redirect(url_for("chat_view",chat_id=group_id))
 
+@app.route("/groups/<int:group_id>/moderate", methods=["POST"])
+@login_required
+def moderate_group_member(group_id):
+    action = request.form.get("action", "").strip()
+    target_id = request.form.get("target_id", "").strip()[:150]
+    display_name = request.form.get("display_name", "").strip()[:100] or target_id
+    if not target_id or action not in ("warn", "mute", "unmute"):
+        flash("اطلاعات عملیات معتبر نیست.", "error")
+        return redirect(url_for("chat_view", chat_id=group_id))
+    with db() as con:
+        chat = con.execute("SELECT g.*,b.token,b.enabled AS bot_enabled FROM groups g JOIN bots b ON b.id=g.bot_id WHERE g.id=? AND b.user_id=? AND LOWER(g.chat_type)=?", (group_id, session["user_id"], "group")).fetchone()
+        if not chat: return "گروه پیدا نشد.", 404
+        if not chat["bot_enabled"]:
+            flash("ابتدا ربات را روشن کن.", "error")
+            return redirect(url_for("chat_view", chat_id=group_id))
+        if action == "warn":
+            con.execute("INSERT INTO member_stats(bot_id,chat_id,user_id,display_name,warnings) VALUES(?,?,?,?,1) ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET warnings=warnings+1,display_name=excluded.display_name", (chat["bot_id"], chat["chat_id"], target_id, display_name))
+            stat = con.execute("SELECT warnings FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?", (chat["bot_id"], chat["chat_id"], target_id)).fetchone()
+            notice = "اخطار مدیریت گروه برای " + display_name + " ثبت شد. مجموع اخطارها: " + str(stat["warnings"] if stat else 1)
+        elif action == "mute":
+            try: minutes = int(request.form.get("duration_minutes", "10"))
+            except (TypeError, ValueError): minutes = 0
+            if minutes < 1 or minutes > 43200:
+                flash("مدت سکوت باید بین ۱ دقیقه تا ۳۰ روز باشد.", "error")
+                return redirect(url_for("chat_view", chat_id=group_id))
+            con.execute("INSERT INTO member_stats(bot_id,chat_id,user_id,display_name,muted_until) VALUES(?,?,?,?,?) ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET muted_until=excluded.muted_until,display_name=excluded.display_name", (chat["bot_id"], chat["chat_id"], target_id, display_name, time.time() + minutes * 60))
+            notice = "سکوت موقت " + display_name + " به مدت " + str(minutes) + " دقیقه فعال شد."
+        else:
+            con.execute("UPDATE member_stats SET muted_until=0 WHERE bot_id=? AND chat_id=? AND user_id=?", (chat["bot_id"], chat["chat_id"], target_id))
+            notice = "سکوت موقت " + display_name + " برداشته شد."
+    sent = api(chat["token"], "sendMessage", {"chat_id": chat["chat_id"], "text": notice})
+    if not api_ok(sent): log.warning("Moderation notice failed: %s", sent)
+    flash("اخطار ثبت شد." if action == "warn" else ("سکوت موقت اعمال شد." if action == "mute" else "سکوت عضو برداشته شد."), "success")
+    return redirect(url_for("chat_view", chat_id=group_id))
 @app.route("/groups/<int:group_id>/stats")
 @login_required
 def group_stats(group_id):
@@ -1069,7 +1103,7 @@ def chat_view(chat_id):
 {% for key,label in [('flood_enabled','ضد فلود'),('number_filter_enabled','جلوگیری از ارسال شماره'),('mention_filter_enabled','جلوگیری از منشن'),('warning_enabled','ثبت اخطار و سکوت موقت'),('goodbye_enabled','پیام خداحافظی'),('points_enabled','امتیازدهی اعضا'),('lock_enabled','قفل زمان‌بندی‌شده')] %}
 <div class="featureline"><label>{{label}}</label><select name="{{key}}"><option value="0" {{'selected' if not chat[key] else ''}}>خاموش</option><option value="1" {{'selected' if chat[key] else ''}}>روشن</option></select></div>{% endfor %}
 <label>ساعت شروع قفل</label><input name="lock_start" type="time" value="{{chat.lock_start or '23:00'}}"><label>ساعت پایان قفل</label><input name="lock_end" type="time" value="{{chat.lock_end or '07:00'}}"><label>متن خداحافظی (از {name} برای نام استفاده کن)</label><textarea name="goodbye_text" rows="2">{{chat.goodbye_text or '{name} از گروه خارج شد.'}}</textarea><button class="btn primary">ذخیره تنظیمات</button></form><a class="btn ghost" href="/groups/{{chat.id}}/stats">مشاهده آمار گروه</a></div>{% endif %}
-{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">GROUP OWNER</div><h2>اطلاعات مالک گروه</h2><p>روبیکا شناسه سازنده گروه را در پاسخ استاندارد getChat تضمین نمی‌کند؛ برای اینکه فرمان «مالک» دقیق جواب بدهد، اطلاعات مالک را یک‌بار اینجا ثبت کن.</p><form method="post"><label>نام مالک</label><input name="owner_name" value="{{chat.owner_name or ''}}" placeholder="نام نمایشی مالک"><label>شناسه کاربری (اختیاری)</label><input name="owner_id" value="{{chat.owner_id or ''}}" placeholder="شناسه عددی/متنی"><label>آیدی روبیکا (بدون @)</label><input name="owner_username" value="{{chat.owner_username or ''}}" placeholder="username"><button class="btn primary">ذخیره اطلاعات مالک</button></form></div>{% endif %}
+{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">MANUAL MODERATION</div><h2>اخطار و سکوت دستی اعضا</h2><p>شناسه کاربری عضو را وارد کن. سکوت با حذف پیام‌های ارسالی تا پایان زمان تعیین‌شده اجرا می‌شود.</p><form method="post" action="/groups/{{chat.id}}/moderate"><label>شناسه کاربری عضو</label><input name="target_id" required maxlength="150" placeholder="شناسه کاربری روبیکا"><label>نام نمایشی (اختیاری)</label><input name="display_name" maxlength="100" placeholder="نام عضو"><label>مدت سکوت به دقیقه</label><input name="duration_minutes" type="number" min="1" max="43200" value="10"><div class="featureline"><button class="btn primary" name="action" value="warn">ثبت یک اخطار</button><button class="btn danger" name="action" value="mute">اعمال سکوت موقت</button><button class="btn ghost" name="action" value="unmute">رفع سکوت</button></div></form><small>مدت مجاز: ۱ دقیقه تا ۳۰ روز.</small></div>{% endif %}{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">GROUP OWNER</div><h2>اطلاعات مالک گروه</h2><p>روبیکا شناسه سازنده گروه را در پاسخ استاندارد getChat تضمین نمی‌کند؛ برای اینکه فرمان «مالک» دقیق جواب بدهد، اطلاعات مالک را یک‌بار اینجا ثبت کن.</p><form method="post"><label>نام مالک</label><input name="owner_name" value="{{chat.owner_name or ''}}" placeholder="نام نمایشی مالک"><label>شناسه کاربری (اختیاری)</label><input name="owner_id" value="{{chat.owner_id or ''}}" placeholder="شناسه عددی/متنی"><label>آیدی روبیکا (بدون @)</label><input name="owner_username" value="{{chat.owner_username or ''}}" placeholder="username"><button class="btn primary">ذخیره اطلاعات مالک</button></form></div>{% endif %}
 {% endblock %}"""
     return render_template_string(page,chat=chat)
 
