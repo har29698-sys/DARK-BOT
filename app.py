@@ -5,7 +5,7 @@ from flask import Flask, render_template, render_template_string, request, redir
 from werkzeug.security import generate_password_hash, check_password_hash
 import requests
 
-VERSION = "3.3"
+VERSION = "4.0"
 API = "https://botapi.rubika.ir/v3/{}/{}"
 VOLUME_PATH = os.environ.get("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
 DB = os.environ.get("DARKBOT_DB") or (os.path.join(VOLUME_PATH, "darkbot.db") if VOLUME_PATH else "darkbot.db")
