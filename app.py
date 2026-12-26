@@ -78,7 +78,7 @@ def init_db():
         for table, additions in {
             "bots": [("last_error", "TEXT"), ("last_seen", "TIMESTAMP"), ("offset_id", "TEXT")],
             "groups": [("chat_type", "TEXT DEFAULT ''"), ("auto_reply_enabled", "INTEGER NOT NULL DEFAULT 0"), ("deleted_count", "INTEGER NOT NULL DEFAULT 0"),
-                       ("last_error", "TEXT"), ("last_seen", "TIMESTAMP")],
+                       ("last_error", "TEXT"), ("last_seen", "TIMESTAMP"), ("owner_id", "TEXT"), ("owner_name", "TEXT"), ("owner_username", "TEXT")],
         }.items():
             cols = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
             for name, kind in additions:
@@ -741,6 +741,86 @@ def admin_update_user(user_id):
             for b in bots: stop_worker(b["id"])
     flash("تغییرات ذخیره شد.","success")
     return redirect(url_for("admin_panel"))
+
+
+
+@app.route("/bots/manage")
+@login_required
+def manage_bots():
+    with db() as con:
+        bots=con.execute("SELECT * FROM bots WHERE user_id=? ORDER BY id DESC",(session["user_id"],)).fetchall()
+    page="""{% extends 'base.html' %}{% block content %}
+<div class="pagehead"><div><div class="eyebrow">BOT ACTIVATION</div><h1>فعال‌سازی <em>ربات</em></h1><p>ربات‌هایت را اضافه کن، روشن و خاموش کن یا حذف کن.</p></div><a class="btn ghost" href="/dashboard">داشبورد</a></div>
+<div class="panel"><div class="eyebrow">NEW BOT</div><h2>افزودن ربات جدید</h2><form method="post" action="/bots/add" class="formgrid"><div><label>نام نمایشی</label><input name="name" placeholder="مثلاً ربات گروه"></div><div><label>توکن روبیکا</label><input name="token" type="password" required autocomplete="new-password" placeholder="توکن محرمانه"></div><button class="btn primary">بررسی و افزودن ربات</button></form></div>
+<div class="panel"><div class="eyebrow">YOUR CONNECTIONS</div><h2>ربات‌های ثبت‌شده</h2>{% for b in bots %}<div class="listrow"><div class="botmark">✦</div><div class="grow"><b>{{b.name}}</b><small>{{'فعال' if b.enabled else 'خاموش'}} · {{b.last_seen or 'بدون فعالیت'}}</small>{% if b.last_error %}<small class="errorline">{{b.last_error}}</small>{% endif %}</div><form method="post" action="/bots/{{b.id}}/toggle"><button class="btn {{'danger' if b.enabled else 'success'}}">{{'خاموش کردن' if b.enabled else 'روشن کردن'}}</button></form><form method="post" action="/bots/{{b.id}}/delete" onsubmit="return confirm('ربات حذف شود؟')"><button class="btn muted">حذف</button></form></div>{% else %}<div class="empty">هنوز رباتی ثبت نکرده‌ای.</div>{% endfor %}</div>{% endblock %}"""
+    return render_template_string(page,bots=bots)
+
+@app.route("/bots/<int:bot_id>/view")
+@login_required
+def bot_view(bot_id):
+    with db() as con:
+        bot=con.execute("SELECT * FROM bots WHERE id=? AND user_id=?",(bot_id,session["user_id"])).fetchone()
+        if not bot: return "ربات پیدا نشد",404
+        chats=con.execute("SELECT * FROM groups WHERE bot_id=? ORDER BY last_seen DESC",(bot_id,)).fetchall()
+    page="""{% extends 'base.html' %}{% block content %}
+<div class="pagehead"><div><div class="eyebrow">BOT WORKSPACE</div><h1>{{bot.name}}</h1><p>گروه‌ها و گفتگوهایی که این ربات شناسایی کرده است.</p></div><a class="btn ghost" href="/dashboard">بازگشت</a></div>
+<div class="panel"><div class="split"><div><span class="eyebrow">BOT STATUS</span><h2>{{'روشن' if bot.enabled else 'خاموش'}}</h2></div><form method="post" action="/bots/{{bot.id}}/toggle"><button class="btn {{'danger' if bot.enabled else 'success'}}">{{'خاموش کردن ربات' if bot.enabled else 'فعال‌سازی ربات'}}</button></form></div></div>
+<div class="panel"><div class="eyebrow">CHATS</div><h2>گروه‌ها و پیوی‌ها</h2>{% for c in chats %}<a class="chatrow" href="/chats/{{c.id}}/view"><span class="chaticon">{{'◈' if c.chat_type|lower=='group' else '●'}}</span><span class="grow"><b>{{c.title}}</b><small>{{'گروه' if c.chat_type|lower=='group' else 'گفتگوی خصوصی'}} · آخرین فعالیت {{c.last_seen or '—'}}</small></span><span class="arrow">←</span></a>{% else %}<div class="empty">هنوز گفتگویی ثبت نشده. ربات را روشن کن و در گروه پیام بفرست.</div>{% endfor %}</div>{% endblock %}"""
+    return render_template_string(page,bot=bot,chats=chats)
+
+@app.route("/chats/<int:chat_id>/view",methods=["GET","POST"])
+@login_required
+def chat_view(chat_id):
+    with db() as con:
+        chat=con.execute("""SELECT g.*,b.id AS bot_id,b.name AS bot_name,b.enabled AS bot_enabled,b.token
+          FROM groups g JOIN bots b ON b.id=g.bot_id WHERE g.id=? AND b.user_id=?""",(chat_id,session["user_id"])).fetchone()
+    if not chat: return "گفتگو پیدا نشد",404
+    if request.method=="POST":
+        owner_name=request.form.get("owner_name","").strip()[:100]
+        owner_id=request.form.get("owner_id","").strip()[:100]
+        owner_username=request.form.get("owner_username","").strip().lstrip("@")[:100]
+        with db() as con:
+            con.execute("UPDATE groups SET owner_name=?,owner_id=?,owner_username=? WHERE id=?",(owner_name,owner_id,owner_username,chat_id))
+        flash("اطلاعات مالک گروه ذخیره شد.", "success")
+        return redirect(url_for("chat_view",chat_id=chat_id))
+    page="""{% extends 'base.html' %}{% block content %}
+<div class="pagehead"><div><div class="eyebrow">CHAT SETTINGS</div><h1>{{chat.title}}</h1><p>{{chat.bot_name}} · {{'گروه' if chat.chat_type|lower=='group' else 'گفتگوی خصوصی'}}</p></div><a class="btn ghost" href="/bots/{{chat.bot_id}}/view">بازگشت به ربات</a></div>
+<div class="panel"><div class="eyebrow">AUTOMATIONS</div><h2>تنظیمات این گفتگو</h2><div class="featureline"><span>ضد لینک</span><span class="pill {{'on' if chat.antilink_enabled else 'off'}}">{{'فعال' if chat.antilink_enabled else 'خاموش'}}</span><form method="post" action="/groups/{{chat.id}}/toggle"><button class="btn {{'danger' if chat.antilink_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.antilink_enabled else 'روشن کردن'}}</button></form></div>
+<div class="featureline"><span>پاسخ‌گویی خودکار</span><span class="pill {{'on' if chat.auto_reply_enabled else 'off'}}">{{'فعال' if chat.auto_reply_enabled else 'خاموش'}}</span><form method="post" action="{{'/groups/' ~ chat.id ~ '/auto-reply/toggle' if chat.chat_type|lower=='group' else '/chats/' ~ chat.id ~ '/auto-reply/toggle'}}"><button class="btn {{'danger' if chat.auto_reply_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.auto_reply_enabled else 'روشن کردن'}}</button></form></div></div>
+<div class="panel"><div class="eyebrow">MESSAGE</div><h2>ارسال پیام به این گفتگو</h2><form method="post" action="/bots/{{chat.bot_id}}/send"><input type="hidden" name="chat_id" value="{{chat.chat_id}}"><textarea name="text" rows="4" required placeholder="متن پیام را بنویس..."></textarea><button class="btn primary">ارسال پیام</button></form></div>
+{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">GROUP OWNER</div><h2>اطلاعات مالک گروه</h2><p>روبیکا شناسه سازنده گروه را در پاسخ استاندارد getChat تضمین نمی‌کند؛ برای اینکه فرمان «مالک» دقیق جواب بدهد، اطلاعات مالک را یک‌بار اینجا ثبت کن.</p><form method="post"><label>نام مالک</label><input name="owner_name" value="{{chat.owner_name or ''}}" placeholder="نام نمایشی مالک"><label>شناسه کاربری (اختیاری)</label><input name="owner_id" value="{{chat.owner_id or ''}}" placeholder="شناسه عددی/متنی"><label>آیدی روبیکا (بدون @)</label><input name="owner_username" value="{{chat.owner_username or ''}}" placeholder="username"><button class="btn primary">ذخیره اطلاعات مالک</button></form></div>{% endif %}
+{% endblock %}"""
+    return render_template_string(page,chat=chat)
+
+@app.route("/messages")
+@login_required
+def messages_page():
+    kind=request.args.get("type","group")
+    if kind not in ("group","private"): kind="group"
+    with db() as con:
+        chats=con.execute("""SELECT g.*,b.name AS bot_name,b.enabled AS bot_enabled,b.id AS bot_id
+          FROM groups g JOIN bots b ON b.id=g.bot_id WHERE b.user_id=? AND
+          (LOWER(g.chat_type)='group' if 0 else 1) ORDER BY g.last_seen DESC""",(session["user_id"],)).fetchall()
+    chats=[c for c in chats if (str(c["chat_type"]).lower()=="group") == (kind=="group")]
+    page="""{% extends 'base.html' %}{% block content %}
+<div class="pagehead"><div><div class="eyebrow">MESSAGE CENTER</div><h1>ارسال <em>پیام</em></h1><p>مخاطب را انتخاب کن و پیام را از طرف ربات بفرست.</p></div><a class="btn ghost" href="/dashboard">داشبورد</a></div>
+<div class="tabs"><a class="{{'active' if kind=='group' else ''}}" href="/messages?type=group">گروه‌ها</a><a class="{{'active' if kind=='private' else ''}}" href="/messages?type=private">پیوی‌ها</a></div>
+<div class="panel">{% for c in chats %}<a class="chatrow" href="/chats/{{c.id}}/view"><span class="chaticon">✉</span><span class="grow"><b>{{c.title}}</b><small>{{c.bot_name}} · {{'روشن' if c.bot_enabled else 'خاموش'}}</small></span><span class="arrow">ارسال ←</span></a>{% else %}<div class="empty">در این بخش هنوز گفتگویی شناسایی نشده است.</div>{% endfor %}</div>{% endblock %}"""
+    return render_template_string(page,kind=kind,chats=chats)
+
+@app.route("/profile")
+@login_required
+def profile_page():
+    with db() as con:
+        account=con.execute("SELECT * FROM users WHERE id=?",(session["user_id"],)).fetchone()
+        bots=con.execute("SELECT * FROM bots WHERE user_id=? ORDER BY id DESC",(session["user_id"],)).fetchall()
+    days=subscription_days(account)
+    page="""{% extends 'base.html' %}{% block content %}
+<div class="pagehead"><div><div class="eyebrow">MY PROFILE</div><h1>پروفایل <em>من</em></h1><p>وضعیت حساب و اشتراک شما</p></div><a class="btn ghost" href="/dashboard">داشبورد</a></div>
+<div class="profilehero"><div class="eyebrow">SUBSCRIPTION STATUS</div><div class="count">{{'∞' if days is none else (days if days>=0 else 0)}}</div><h2>{{'روز تا پایان اشتراک' if days is not none else 'اشتراک بدون تاریخ پایان'}}</h2><div class="progress"><i style="width:{{100 if days is none else (0 if days<0 else (100 if days>30 else (days/30*100)))}}%"></i></div><p>{{'پایان اشتراک: ' ~ account.subscription_end if account.subscription_end else 'تاریخ انقضا تعیین نشده است'}}</p><span class="pill {{'on' if account_allowed else 'off'}}">{{'حساب فعال' if account_allowed else 'اشتراک منقضی یا حساب غیرفعال'}}</span></div>
+<div class="panel"><div class="eyebrow">MY BOTS</div><h2>ربات‌های من</h2>{% for b in bots %}<a class="chatrow" href="/bots/{{b.id}}/view"><span class="chaticon">✦</span><span class="grow"><b>{{b.name}}</b><small>{{'فعال' if b.enabled else 'خاموش'}}</small></span><span class="arrow">←</span></a>{% else %}<div class="empty">رباتی ثبت نشده.</div>{% endfor %}</div>{% endblock %}"""
+    return render_template_string(page,account=account,days=days,account_allowed=account_allowed(account),bots=bots)
+
 
 @app.route("/health")
 def health():
