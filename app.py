@@ -869,7 +869,7 @@ def save_group_features(group_id):
     values={k:int(request.form.get(k)=="1") for k in keys}
     start=request.form.get("lock_start","23:00"); end=request.form.get("lock_end","07:00")
     import re as _re
-    if not _re.fullmatch(r"(?:[01]\\d|2[0-3]):[0-5]\\d",start) or not _re.fullmatch(r"(?:[01]\\d|2[0-3]):[0-5]\\d",end):
+    if not _re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",start) or not _re.fullmatch(r"(?:[01]\\d|2[0-3]):[0-5]\\d",end):
         flash("ساعت قفل معتبر نیست.","error"); return redirect(url_for("chat_view",chat_id=group_id))
     goodbye=request.form.get("goodbye_text","{name} از گروه خارج شد.").strip()[:1000]
     with db() as con:
