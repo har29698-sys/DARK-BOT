@@ -1,7 +1,7 @@
 import os, re, time, sqlite3, threading, logging, shutil
 from datetime import date
 from functools import wraps
-from flask import Flask, render_template, request, redirect, url_for, session, flash
+from flask import Flask, render_template, render_template_string, request, redirect, url_for, session, flash
 from werkzeug.security import generate_password_hash, check_password_hash
 import requests
 
@@ -484,7 +484,20 @@ def keywords_page():
         keywords=con.execute("""SELECT k.*,b.name AS bot_name FROM bot_keywords k
             JOIN bots b ON b.id=k.bot_id WHERE b.user_id=? ORDER BY k.id DESC""",
             (session["user_id"],)).fetchall()
-    return render_template("keywords.html",bots=bots,keywords=keywords)
+    page = """{% extends 'base.html' %}{% block content %}
+<div class="topline"><div><div class="eyebrow">AUTO REPLIES</div><h1>مدیریت <span>کلمات</span></h1><p>کلمات و پاسخ‌ها در پایگاه داده ذخیره می‌شوند.</p></div><a class="ghost" href="/dashboard">بازگشت به داشبورد</a></div>
+{% for bot in bots %}<section class="card groups"><div class="eyebrow">BOT</div><h2>{{bot.name}}</h2>
+<form method="post" action="/bots/{{bot.id}}/keywords/add" class="grid">
+<div><label>کلمه ورودی</label><input name="trigger_word" required maxlength="80" placeholder="مثلاً خوبم"></div>
+<div><label>پاسخ ربات</label><input name="reply_text" required maxlength="1000" placeholder="مثلاً شکر"></div>
+<button class="primary">ذخیره کلمه</button></form>
+{% set bot_rules = keywords|selectattr('bot_id','equalto',bot.id)|list %}
+{% if bot_rules %}<div class="tablewrap"><table><thead><tr><th>کلمه</th><th>پاسخ</th><th>عملیات</th></tr></thead><tbody>
+{% for k in bot_rules %}<tr><td>{{k.trigger_word}}</td><td>{{k.reply_text}}</td><td><form method="post" action="/bots/{{bot.id}}/keywords/{{k.id}}/delete" onsubmit="return confirm('این کلمه حذف شود؟')"><button class="delete">حذف</button></form></td></tr>{% endfor %}
+</tbody></table></div>{% else %}<div class="empty">برای این ربات هنوز کلمه‌ای ثبت نشده است.</div>{% endif %}</section>
+{% else %}<section class="card"><div class="empty">ابتدا از داشبورد یک ربات اضافه کن.</div></section>{% endfor %}
+{% endblock %}"""
+    return render_template_string(page,bots=bots,keywords=keywords)
 
 @app.route("/bots/<int:bot_id>/keywords/add", methods=["POST"])
 @login_required
