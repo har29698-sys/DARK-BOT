@@ -255,6 +255,10 @@ def process_event(bot_id, token, update, chat_id):
     # EventData-only updates may identify the join event but omit member details.
     if event_type in ("AddedGroupMembers", "JoinedGroupByLink") and not names:
         names = ["دوست جدید"]
+    if event_type == "LeaveGroup":
+        departed = departed + names or ["یکی از اعضا"]
+        names = []
+        log.info("Raw event update bot=%s payload=%s", bot_id, str(update)[:800])
     log.info("EventData received bot=%s event_type=%s chat_id=%s members=%s",
              bot_id, event_type or "unknown", chat_id, len(candidates))
     if departed and chat_id:
