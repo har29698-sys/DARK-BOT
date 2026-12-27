@@ -727,6 +727,7 @@ def worker_loop(bot_id, token, stop_event):
                 update_type = update.get("type", "unknown") if isinstance(update, dict) else "invalid"
                 log.info("Incoming update bot=%s type=%s chat_id=%s has_message=%s",
                          bot_id, update_type, chat_id or "-", bool(msg))
+                log.info("RAW update bot=%s %s", bot_id, str(item)[:1500])
                 if chat_id and is_blocked(bot_id, chat_id, update):
                     continue
                 if chat_id and (msg or update_type == "EventData"):
