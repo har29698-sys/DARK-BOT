@@ -258,7 +258,6 @@ def process_event(bot_id, token, update, chat_id):
     if event_type == "LeaveGroup":
         departed = departed + names or ["یکی از اعضا"]
         names = []
-        log.info("Raw event update bot=%s payload=%s", bot_id, str(update)[:800])
     log.info("EventData received bot=%s event_type=%s chat_id=%s members=%s",
              bot_id, event_type or "unknown", chat_id, len(candidates))
     if departed and chat_id:
@@ -425,12 +424,28 @@ def process_message(bot_id, token, update, msg, chat_id):
         if uid:
             now = time.time()
             with db() as con:
+                first_seen = con.execute("SELECT 1 FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?", (bot_id, chat_id, uid)).fetchone() is None
+                greet = con.execute("SELECT welcome_enabled,welcome_text FROM groups WHERE bot_id=? AND chat_id=?", (bot_id, chat_id)).fetchone()
                 con.execute("""INSERT INTO member_stats(bot_id,chat_id,user_id,display_name,message_count,points,last_message_at,burst_count)
  VALUES(?,?,?,?,1,(SELECT points_enabled FROM groups WHERE bot_id=? AND chat_id=?),?,1)
  ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET
  message_count=message_count+1,points=points+excluded.points,
  burst_count=CASE WHEN ?-last_message_at<=5 THEN burst_count+1 ELSE 1 END,last_message_at=?""",
                             (bot_id,chat_id,uid,str(msg.get("sender_name") or uid),bot_id,chat_id,now,now,now))
+
+            service = msg.get("event_data") or update.get("event_data")
+            if first_seen and greet and greet["welcome_enabled"] and not service:
+                try:
+                    name = member_username(bot_id, token, chat_id, uid)
+                    if name == "بدون نام کاربری":
+                        name = "دوست جدید"
+                    template = greet["welcome_text"] or "سلام {name}، به گروه خوش اومدی 🌹"
+                    result = api(token, "sendMessage", {"chat_id": chat_id, "reply_to_message_id": str(msg.get("message_id") or ""), "text": template.replace("{name}", name).replace("{username}", name)})
+                    if not api_ok(result):
+                        set_group_error(bot_id, chat_id, result)
+                except Exception as exc:
+                    set_group_error(bot_id, chat_id, exc)
+                    log.exception("First-message welcome failed")
     # Reply-based moderation commands, restricted to verified group admins.
     if category == "group":
         command_text = str(text).strip()
@@ -727,7 +742,6 @@ def worker_loop(bot_id, token, stop_event):
                 update_type = update.get("type", "unknown") if isinstance(update, dict) else "invalid"
                 log.info("Incoming update bot=%s type=%s chat_id=%s has_message=%s",
                          bot_id, update_type, chat_id or "-", bool(msg))
-                log.info("RAW update bot=%s %s", bot_id, str(item)[:1500])
                 if chat_id and is_blocked(bot_id, chat_id, update):
                     continue
                 if chat_id and (msg or update_type == "EventData"):
