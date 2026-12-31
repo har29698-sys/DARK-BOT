@@ -486,7 +486,7 @@ def process_message(bot_id, token, update, msg, chat_id):
                 target_name = target_name or cached["display_name"]
         target_name = target_name or str(target_id or "")
         command = " ".join(command_text.replace("ي", "ی").replace("ك", "ک").replace("آمار‌", "آمار").split())
-        delete_match = re.fullmatch(r"حذف\\s+([0-9۰-۹٠-٩]+)", command)
+        delete_match = re.fullmatch(r"حذف\s+([0-9۰-۹٠-٩]+)", command)
         if delete_match:
             caller = msg.get("sender_id") or msg.get("user_id") or msg.get("author_id")
             caller_obj = msg.get("author_object") or msg.get("sender") or msg.get("author") or msg.get("from") or {}
