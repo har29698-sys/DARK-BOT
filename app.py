@@ -440,14 +440,37 @@ def process_message(bot_id, token, update, msg, chat_id):
                 communicate = edge_tts.Communicate(spoken_text, "fa-IR-DilaraNeural")
                 await communicate.save(voice_path)
             asyncio.run(create_persian_voice())
-            payload = {"chat_id": chat_id, "path_file": voice_path}
+            # Rubika Bot API v3 uploads media in two steps:
+            # requestSendFile(type="Voice") -> multipart upload -> sendFile(file_id).
+            upload_request = api(token, "requestSendFile", {"type": "Voice"}, timeout=30)
+            if not api_ok(upload_request):
+                raise RuntimeError("requestSendFile: " + str(upload_request))
+            upload_data = upload_request.get("data") if isinstance(upload_request.get("data"), dict) else upload_request
+            upload_url = upload_data.get("upload_url")
+            if not upload_url:
+                raise RuntimeError("روبیکا آدرس آپلود ویس را برنگرداند: " + str(upload_request))
+            with open(voice_path, "rb") as audio_handle:
+                upload_response = requests.post(
+                    upload_url,
+                    files={"file": (os.path.basename(voice_path), audio_handle, "audio/mpeg")},
+                    timeout=45
+                )
+            upload_response.raise_for_status()
+            upload_result = upload_response.json()
+            if not isinstance(upload_result, dict) or str(upload_result.get("status", "OK")).upper() != "OK":
+                raise RuntimeError("آپلود فایل صوتی ناموفق بود: " + str(upload_result))
+            upload_data = upload_result.get("data") if isinstance(upload_result.get("data"), dict) else upload_result
+            file_id = upload_data.get("file_id")
+            if not file_id:
+                raise RuntimeError("روبیکا file_id ویس را برنگرداند: " + str(upload_result))
+            send_payload = {"chat_id": chat_id, "file_id": file_id}
             if message_id:
-                payload["reply_to_message_id"] = str(message_id)
-            sent = api(token, "sendVoice", payload, timeout=45)
+                send_payload["reply_to_message_id"] = str(message_id)
+            sent = api(token, "sendFile", send_payload, timeout=45)
             if not api_ok(sent):
-                detail = sent.get("description") or sent.get("message") or sent.get("dev_message") or str(sent)
+                detail = sent.get("description") or sent.get("message") or sent.get("status_det") or str(sent)
                 set_group_error(bot_id, chat_id, detail)
-                api(token, "sendMessage", {"chat_id": chat_id, "text": "ساخت ویس انجام شد، اما ارسال آن ناموفق بود: " + str(detail)[:180]})
+                api(token, "sendMessage", {"chat_id": chat_id, "text": "ویس ساخته و آپلود شد، اما ارسال آن ناموفق بود: " + str(detail)[:180]})
         except Exception as exc:
             set_group_error(bot_id, chat_id, exc)
             log.exception("Text-to-speech failed")
