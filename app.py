@@ -898,25 +898,19 @@ def process_message(bot_id, token, update, msg, chat_id):
             set_group_error(bot_id, chat_id, exc)
             log.exception("Group auto reply request failed")
 
-    # Fully local DARK-BOT assistant: no external AI service or API key.
+    # Self-hosted language model (Ollama); no third-party AI API or answer-learning.
     ai_match = re.match(r"^(?:هوش\\s*مصنوعی|ربات\\s*هوشمند)\\s*[:：،,]?\\s*(.+)$", str(text or "").strip(), flags=re.DOTALL | re.IGNORECASE)
     if group["ai_enabled"] and ai_match:
         question = ai_match.group(1).strip()
         try:
-            from dark_ai import answer_local, learn
-            learning = re.match(r"^یاد\\s*بگیر\\s*[:：،,]?\\s*(.+?)\\s*=\\s*(.+)$", question, flags=re.DOTALL)
-            with db() as con:
-                if learning:
-                    learn(con, bot_id, chat_id, learning.group(1), learning.group(2))
-                    answer = "یاد گرفتم 🌱 جواب برای دفعات بعد در حافظه همین گفتگو ذخیره شد."
-                else:
-                    answer = answer_local(con, bot_id, chat_id, question, display_name)
-            sent_ai = api(token, "sendMessage", {"chat_id":chat_id,"text":answer[:3500], **({"reply_to_message_id":str(message_id)} if message_id else {})}, timeout=30)
-            if not api_ok(sent_ai): raise RuntimeError("ارسال پاسخ دستیار محلی ناموفق بود: " + str(sent_ai))
+            from dark_ai import answer
+            response_text = answer(question)
+            sent_ai = api(token, "sendMessage", {"chat_id":chat_id,"text":response_text[:3500], **({"reply_to_message_id":str(message_id)} if message_id else {})}, timeout=30)
+            if not api_ok(sent_ai): raise RuntimeError("ارسال پاسخ هوش مصنوعی ناموفق بود: " + str(sent_ai))
         except Exception as exc:
-            set_group_error(bot_id, chat_id, "Local AI: " + str(exc))
-            log.exception("Local AI failed bot=%s chat=%s", bot_id, chat_id)
-            api(token, "sendMessage", {"chat_id":chat_id,"text":"در اجرای دستیار محلی مشکلی پیش اومد. دوباره امتحان کن."})
+            set_group_error(bot_id, chat_id, "Self-hosted AI: " + str(exc))
+            log.exception("Self-hosted AI failed bot=%s chat=%s", bot_id, chat_id)
+            api(token, "sendMessage", {"chat_id":chat_id,"text":"ارتباط با موتور هوش مصنوعی برقرار نشد؛ کمی بعد دوباره امتحان کن."})
         return
 
     if not group or not group["antilink_enabled"] or not message_id or not LINK_RE.search(str(text)):
