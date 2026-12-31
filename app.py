@@ -301,24 +301,32 @@ def is_group_admin(bot_id, token, chat_id, user_id):
     except Exception:
         return False
 def member_username(bot_id, token, chat_id, user_id):
+    username = ""
     with db() as con:
-        row = con.execute("SELECT username FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",
+        row = con.execute("SELECT username,display_name FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",
                           (bot_id, chat_id, user_id)).fetchone()
     if row and row["username"]:
-        return "@" + row["username"]
+        return "@" + str(row["username"]).lstrip("@")
+    # Try the Rubika user profile; getChat may return the profile directly or inside data.chat.
     try:
         info = api(token, "getChat", {"chat_id": user_id}, timeout=8)
         data = info.get("data") or {}
-        chat = data.get("chat") or data
-        username = str(chat.get("username") or "").lstrip("@")
-        name = " ".join(str(chat.get(k) or "") for k in ("first_name", "last_name")).strip()
+        chat = data.get("chat") or data.get("user") or data
+        if isinstance(chat, dict):
+            username = str(chat.get("username") or chat.get("user_name") or "").strip().lstrip("@")
+            name = " ".join(str(chat.get(k) or "") for k in ("first_name", "last_name")).strip()
+            if not name:
+                name = str(chat.get("name") or chat.get("display_name") or "").strip()
+        else:
+            name = ""
     except Exception as exc:
-        log.warning("Username lookup failed: %s", exc)
-        return "بدون نام کاربری"
+        log.warning("Username lookup failed for %s: %s", user_id, exc)
+        name = ""
     with db() as con:
         con.execute("""UPDATE member_stats SET username=?, display_name=COALESCE(NULLIF(?,''),display_name)
  WHERE bot_id=? AND chat_id=? AND user_id=?""", (username, name, bot_id, chat_id, user_id))
-    return "@" + username if username else (name or "بدون نام کاربری")
+    # Requirement: always show @username when available; otherwise show the user's Rubika ID.
+    return "@" + username if username else str(user_id)
 def stats_reply(bot_id, token, chat_id, command, sender, target):
     if command == "آمار گروه":
         if not is_group_admin(bot_id, token, chat_id, sender):
@@ -420,16 +428,24 @@ def process_message(bot_id, token, update, msg, chat_id):
                 log.exception("Could not cache message author")
 
     if category == "group" and not update.get("updated_message"):
-        uid = str(msg.get("sender_id") or msg.get("user_id") or msg.get("author_id") or "")
+        author = msg.get("author_object") or msg.get("sender") or msg.get("author") or msg.get("from") or {}
+        if not isinstance(author, dict): author = {}
+        uid = str(msg.get("sender_id") or msg.get("user_id") or msg.get("author_id")
+                  or author.get("user_id") or author.get("id") or author.get("user_guid") or "")
         if uid:
             now = time.time()
+            display_name = " ".join(str(author.get(k) or "") for k in ("first_name", "last_name")).strip()
+            display_name = display_name or str(author.get("name") or msg.get("sender_name") or msg.get("author_name") or uid)
+            username = str(author.get("username") or author.get("user_name") or "").strip().lstrip("@")
             with db() as con:
-                con.execute("""INSERT INTO member_stats(bot_id,chat_id,user_id,display_name,message_count,points,last_message_at,burst_count)
- VALUES(?,?,?,?,1,(SELECT points_enabled FROM groups WHERE bot_id=? AND chat_id=?),?,1)
+                con.execute("""INSERT INTO member_stats(bot_id,chat_id,user_id,display_name,username,message_count,points,last_message_at,burst_count)
+ VALUES(?,?,?,?,?,1,(SELECT points_enabled FROM groups WHERE bot_id=? AND chat_id=?),?,1)
  ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET
+ display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE member_stats.display_name END,
+ username=CASE WHEN excluded.username<>'' THEN excluded.username ELSE member_stats.username END,
  message_count=message_count+1,points=points+excluded.points,
  burst_count=CASE WHEN ?-last_message_at<=5 THEN burst_count+1 ELSE 1 END,last_message_at=?""",
-                            (bot_id,chat_id,uid,str(msg.get("sender_name") or uid),bot_id,chat_id,now,now,now))
+                            (bot_id,chat_id,uid,display_name,username,bot_id,chat_id,now,now,now))
     # Reply-based moderation commands, restricted to verified group admins.
     if category == "group":
         command_text = str(text).strip()
