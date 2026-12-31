@@ -341,9 +341,24 @@ def stats_reply(bot_id, token, chat_id, command, sender, target):
             top = con.execute("""SELECT user_id,message_count FROM member_stats WHERE bot_id=? AND chat_id=?
  AND message_count>0 ORDER BY message_count DESC LIMIT 10""", (bot_id, chat_id)).fetchall()
         lines = ["📊 آمار گروه", "تعداد کل پیام‌ها: " + str(total), "", "فعال‌ترین اعضا:"]
+        link_parts = []
         for i, row in enumerate(top, 1):
-            lines.append(f"{i}. {member_username(bot_id, token, chat_id, row['user_id'])} — {row['message_count']} پیام")
-        return "\n".join(lines)
+            user_id = str(row["user_id"])
+            profile = member_username(bot_id, token, chat_id, user_id)
+            username = profile.lstrip("@") if profile.startswith("@") else ""
+            line = f"{i}. {user_id} — {row['message_count']} پیام"
+            start = sum(len(x) + 1 for x in lines) + len(line.split(" — ", 1)[0].split(". ", 1)[0]) + 2
+            if username:
+                link_parts.append({
+                    "type": "Link",
+                    "from_index": start,
+                    "length": len(user_id),
+                    "link_url": "https://rubika.ir/" + username
+                })
+            lines.append(line)
+        text = "\n".join(lines)
+        metadata = {"meta_data_parts": link_parts} if link_parts else None
+        return (text, metadata)
     user_id = sender if command == "آمارم" else target
     if not user_id:
         return "برای «آمارش» روی پیام عضو ریپلای کن." if command == "آمارش" else "شناسه شما دریافت نشد."
@@ -525,8 +540,12 @@ def process_message(bot_id, token, update, msg, chat_id):
         if command in STATS_COMMANDS:
             me = str(msg.get("sender_id") or msg.get("user_id") or msg.get("author_id") or "")
             try:
-                result = api(token, "sendMessage", {"chat_id": chat_id, "reply_to_message_id": str(message_id),
-                                                    "text": stats_reply(bot_id, token, chat_id, command, me, str(target_id or ""))})
+                stats_output = stats_reply(bot_id, token, chat_id, command, me, str(target_id or ""))
+                stats_text, stats_metadata = stats_output if isinstance(stats_output, tuple) else (stats_output, None)
+                payload = {"chat_id": chat_id, "reply_to_message_id": str(message_id), "text": stats_text}
+                if stats_metadata:
+                    payload["metadata"] = stats_metadata
+                result = api(token, "sendMessage", payload)
                 if not api_ok(result):
                     set_group_error(bot_id, chat_id, result)
             except Exception as exc:
