@@ -500,6 +500,30 @@ def process_message(bot_id, token, update, msg, chat_id):
             return
 
 
+    # Experimental group voice-chat commands. These RPC methods are documented
+    # by Rubika client libraries, but bot-token support may vary by server.
+    voice_command = re.sub(r"\\s+", " ", str(text or "").strip()).casefold()
+    if category == "group" and voice_command in ("کال", "شروع کال", "قطع کال", "قطع‌کال"):
+        method = "createGroupVoiceChat" if voice_command in ("کال", "شروع کال") else "discardGroupVoiceChat"
+        try:
+            result = api(token, method, {"chat_guid": chat_id}, timeout=25)
+            if api_ok(result):
+                answer = "📞 ویس‌چت گروه شروع شد." if method == "createGroupVoiceChat" else "📴 درخواست پایان ویس‌چت ارسال شد."
+            else:
+                detail = result.get("description") or result.get("message") or result.get("status_det") or str(result)
+                answer = "این قابلیت فعلاً از طریق توکن ربات روبیکا پشتیبانی نشد. جزئیات: " + str(detail)[:220]
+                set_group_error(bot_id, chat_id, detail)
+            api(token, "sendMessage", {"chat_id": chat_id, "text": answer})
+        except Exception as exc:
+            set_group_error(bot_id, chat_id, exc)
+            log.exception("Group voice chat command failed method=%s chat=%s", method, chat_id)
+            try:
+                api(token, "sendMessage", {"chat_id": chat_id,
+                    "text": "اجرای دستور کال ناموفق بود؛ احتمالاً این متد با توکن ربات در دسترس نیست. خطا: " + str(exc)[:180]})
+            except Exception:
+                pass
+        return
+
     # Fixed creator command, reserved from user-defined keyword rules.
     command_owner = str(text).strip().casefold()
     if command_owner in ("مالک", "سازنده", "سازنده کیه", "سازنده ربات", "مالک ربات"):
