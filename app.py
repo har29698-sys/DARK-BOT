@@ -1,9 +1,10 @@
-import os, re, time, sqlite3, threading, logging, shutil
+import os, re, time, sqlite3, threading, logging, shutil, asyncio, tempfile
 from datetime import date
 from functools import wraps
 from flask import Flask, render_template, render_template_string, request, redirect, url_for, session, flash
 from werkzeug.security import generate_password_hash, check_password_hash
 import requests
+import edge_tts
 
 VERSION = "4.0"
 API = "https://botapi.rubika.ir/v3/{}/{}"
@@ -420,6 +421,45 @@ def process_message(bot_id, token, update, msg, chat_id):
                         log.exception("Group member event message failed type=%s", event_types)
     message_id = msg.get("message_id")
     text = msg.get("text") or msg.get("caption") or ""
+
+    # Text-to-speech: "تبدیل : متن" -> Persian voice message.
+    tts_match = re.fullmatch(r"تبدیل\\s*[:：]\\s*(.+)", str(text).strip(), flags=re.DOTALL)
+    if tts_match:
+        spoken_text = tts_match.group(1).strip()
+        if not spoken_text:
+            api(token, "sendMessage", {"chat_id": chat_id, "text": "بعد از «تبدیل :» متن موردنظرت رو بنویس."})
+            return
+        if len(spoken_text) > 500:
+            api(token, "sendMessage", {"chat_id": chat_id, "text": "متن برای تبدیل به ویس طولانیه؛ حداکثر ۵۰۰ کاراکتر بفرست."})
+            return
+        voice_path = None
+        try:
+            with tempfile.NamedTemporaryFile(prefix="darkbot_tts_", suffix=".mp3", delete=False) as audio_file:
+                voice_path = audio_file.name
+            async def create_persian_voice():
+                communicate = edge_tts.Communicate(spoken_text, "fa-IR-DilaraNeural")
+                await communicate.save(voice_path)
+            asyncio.run(create_persian_voice())
+            payload = {"chat_id": chat_id, "path_file": voice_path}
+            if message_id:
+                payload["reply_to_message_id"] = str(message_id)
+            sent = api(token, "sendVoice", payload, timeout=45)
+            if not api_ok(sent):
+                detail = sent.get("description") or sent.get("message") or sent.get("dev_message") or str(sent)
+                set_group_error(bot_id, chat_id, detail)
+                api(token, "sendMessage", {"chat_id": chat_id, "text": "ساخت ویس انجام شد، اما ارسال آن ناموفق بود: " + str(detail)[:180]})
+        except Exception as exc:
+            set_group_error(bot_id, chat_id, exc)
+            log.exception("Text-to-speech failed")
+            try:
+                api(token, "sendMessage", {"chat_id": chat_id, "text": "تبدیل متن به ویس ناموفق بود. خطا: " + str(exc)[:160]})
+            except Exception:
+                pass
+        finally:
+            if voice_path:
+                try: os.remove(voice_path)
+                except OSError: pass
+        return
     if category == "group" and message_id:
         try:
             with db() as con:
