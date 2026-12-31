@@ -484,6 +484,32 @@ def process_message(bot_id, token, update, msg, chat_id):
                 set_group_error(bot_id, chat_id, exc)
                 log.exception("Stats command failed")
             return
+        # Remove the replied-to member from the group (admin/owner only).
+        if command_text.replace("ي", "ی").replace("ك", "ک").strip() == "ریم":
+            caller = msg.get("sender_id") or msg.get("user_id") or msg.get("author_id")
+            caller_obj = msg.get("author_object") or msg.get("sender") or msg.get("author") or msg.get("from") or {}
+            if not caller and isinstance(caller_obj, dict):
+                caller = caller_obj.get("user_id") or caller_obj.get("id") or caller_obj.get("user_guid")
+            if not is_group_admin(bot_id, token, chat_id, str(caller or "")):
+                api(token, "sendMessage", {"chat_id":chat_id,"text":"این دستور فقط برای ادمین‌ها و مالک گروه فعاله.","reply_to_message_id":str(message_id or "")})
+                return
+            if not target_id or not reply_message_id:
+                api(token, "sendMessage", {"chat_id":chat_id,"text":"برای اجرای دستور ریم، روی پیام کاربر ریپلای کن.","reply_to_message_id":str(message_id or "")})
+                return
+            try:
+                result = api(token, "banChatMember", {"chat_id":chat_id,"user_id":str(target_id)}, timeout=15)
+                if api_ok(result) or result.get("data") is True or result.get("result") is True:
+                    answer = "⛔ کاربر از گروه حذف شد."
+                else:
+                    detail = result.get("description") or result.get("dev_message") or result.get("message") or str(result)
+                    answer = "حذف کاربر ناموفق بود: " + str(detail)[:180]
+                    set_group_error(bot_id, chat_id, detail)
+                api(token, "sendMessage", {"chat_id":chat_id,"text":answer,"reply_to_message_id":str(reply_message_id)})
+            except Exception as exc:
+                set_group_error(bot_id, chat_id, exc)
+                api(token, "sendMessage", {"chat_id":chat_id,"text":"حذف کاربر انجام نشد: "+str(exc)[:150],"reply_to_message_id":str(reply_message_id)})
+            return
+
         # Pin/unpin the message being replied to. Only verified group admins may use these commands.
         pin_command = " ".join(command_text.replace("ي", "ی").replace("ك", "ک").split())
         if pin_command in ("پین", "برداشتن پین"):
@@ -547,11 +573,23 @@ def process_message(bot_id, token, update, msg, chat_id):
                 else:
                     con.execute("UPDATE member_stats SET muted_until=0 WHERE bot_id=? AND chat_id=? AND user_id=?",(bot_id,chat_id,str(target_id)))
                     answer="🔊 سکوت "+str(target_name)+" برداشته شد."
-            # Send the moderation result as a reply to the member's original message.
-            notice = ("⚠️ " + str(target_name) + "، شما اخطار دریافت کردید.") if action == "warn" else (
-                "🔇 " + str(target_name) + "، شما به مدت " + str(minutes) + " دقیقه سکوت شدید."
-                if action == "mute" else "🔊 " + str(target_name) + "، سکوت شما برداشته شد."
-            )
+            # Keep the established moderation wording; only attach it as a reply.
+            if action == "warn":
+                notice = answer
+                if count >= 3:
+                    try:
+                        kicked = api(token, "banChatMember", {"chat_id": chat_id, "user_id": str(target_id)}, timeout=15)
+                        if api_ok(kicked) or kicked.get("data") is True or kicked.get("result") is True:
+                            notice += "\\n⛔ تعداد اخطارها به ۳ رسید؛ کاربر از گروه حذف شد."
+                        else:
+                            detail = kicked.get("description") or kicked.get("dev_message") or kicked.get("message") or str(kicked)
+                            notice += "\\n⚠️ اخطار سوم ثبت شد، اما حذف کاربر ناموفق بود: " + str(detail)[:140]
+                            set_group_error(bot_id, chat_id, detail)
+                    except Exception as exc:
+                        notice += "\\n⚠️ اخطار سوم ثبت شد، اما حذف کاربر ناموفق بود."
+                        set_group_error(bot_id, chat_id, exc)
+            else:
+                notice = answer
             api(token,"sendMessage",{"chat_id":chat_id,"text":notice,"reply_to_message_id":str(reply_message_id)})
             return
 
