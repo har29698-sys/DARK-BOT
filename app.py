@@ -898,6 +898,34 @@ def process_message(bot_id, token, update, msg, chat_id):
             set_group_error(bot_id, chat_id, exc)
             log.exception("Group auto reply request failed")
 
+    # Search the public web for user-requested media, documents, apps and other resources.
+    download_match = re.match(r"^(?:دانلود|جستجو|پیدا کن)\\s*[:：]?\\s*(.+)$", str(text or "").strip(), flags=re.DOTALL | re.IGNORECASE)
+    if download_match:
+        query = download_match.group(1).strip()
+        try:
+            from dark_search import search_web
+            results = search_web(query, limit=5)
+            if results:
+                lines = ["🔎 نتایج جست‌وجو برای: " + query, ""]
+                for number, item in enumerate(results, 1):
+                    lines.append(f"{number}. {item['title']}\\n{item['url']}")
+                lines.append("")
+                lines.append("برای فایل‌های دارای حق نشر، ربات لینک منبع مجاز را می‌فرستد و نسخه غیرمجاز را دانلود نمی‌کند.")
+                answer_text = "\\n".join(lines)[:3500]
+            else:
+                answer_text = "نتیجه مناسبی پیدا نکردم. عبارت دقیق‌تری امتحان کن."
+            payload = {"chat_id":chat_id,"text":answer_text}
+            if message_id: payload["reply_to_message_id"] = str(message_id)
+            sent = api(token, "sendMessage", payload, timeout=30)
+            if not api_ok(sent): raise RuntimeError("ارسال نتیجه جست‌وجو ناموفق بود: " + str(sent))
+        except Exception as exc:
+            set_group_error(bot_id, chat_id, "Web search: " + str(exc))
+            log.exception("Web search failed bot=%s chat=%s", bot_id, chat_id)
+            payload = {"chat_id":chat_id,"text":"فعلاً جست‌وجو در دسترس نیست؛ کمی بعد دوباره امتحان کن."}
+            if message_id: payload["reply_to_message_id"] = str(message_id)
+            api(token, "sendMessage", payload)
+        return
+
     # Self-hosted language model (Ollama); no third-party AI API or answer-learning.
     ai_match = re.match(r"^(?:هوش\\s*مصنوعی|ربات\\s*هوشمند)\\s*[:：،,]?\\s*(.+)$", str(text or "").strip(), flags=re.DOTALL | re.IGNORECASE)
     if group["ai_enabled"] and ai_match:
