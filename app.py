@@ -898,45 +898,25 @@ def process_message(bot_id, token, update, msg, chat_id):
             set_group_error(bot_id, chat_id, exc)
             log.exception("Group auto reply request failed")
 
-    # AI assistant: only responds when explicitly invoked, and only if enabled for this chat.
-    ai_match = re.match(r"^(?:هوش\s*مصنوعی|ربات\s*هوشمند)\s*[:：،,]?\s*(.+)$", str(text or "").strip(), flags=re.DOTALL | re.IGNORECASE)
+    # Fully local DARK-BOT assistant: no external AI service or API key.
+    ai_match = re.match(r"^(?:هوش\\s*مصنوعی|ربات\\s*هوشمند)\\s*[:：،,]?\\s*(.+)$", str(text or "").strip(), flags=re.DOTALL | re.IGNORECASE)
     if group["ai_enabled"] and ai_match:
         question = ai_match.group(1).strip()
-        api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-        if not api_key:
-            api(token, "sendMessage", {"chat_id": chat_id, "text": "کلید هوش مصنوعی تنظیم نشده است. مدیر ربات باید OPENAI_API_KEY را در Railway ثبت کند."})
-            return
-        if not question:
-            api(token, "sendMessage", {"chat_id": chat_id, "text": "سؤالت رو بعد از «هوش مصنوعی:» بنویس."})
-            return
         try:
-            ai_model = os.environ.get("OPENAI_MODEL", "gpt-6.3-astra").strip()
-            ai_response = requests.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
-                json={
-                    "model": ai_model,
-                    "messages": [
-                        {"role": "system", "content": "تو دستیار هوشمند فارسی‌زبان گروه روبیکا هستی. به فارسی روان، دقیق، دوستانه و مفید پاسخ بده. اگر پاسخ را نمی‌دانی صادقانه بگو؛ اطلاعات، منابع یا واقعیت نساز. پاسخ‌ها را متناسب با فضای گفت‌وگوی گروه کوتاه و روشن نگه دار، مگر اینکه کاربر توضیح مفصل بخواهد. به درخواست‌های خطرناک یا غیرقانونی کمک عملی نکن."},
-                        {"role": "user", "content": question[:6000]}
-                    ],
-                    "max_completion_tokens": 900
-                },
-                timeout=55
-            )
-            ai_response.raise_for_status()
-            ai_data = ai_response.json()
-            answer = (((ai_data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
-            if not answer:
-                raise RuntimeError("پاسخ خالی از سرویس هوش مصنوعی دریافت شد.")
-            answer = answer[:3500]
-            sent_ai = api(token, "sendMessage", {"chat_id": chat_id, "text": answer, **({"reply_to_message_id": str(message_id)} if message_id else {})}, timeout=30)
-            if not api_ok(sent_ai):
-                raise RuntimeError("ارسال پاسخ هوش مصنوعی ناموفق بود: " + str(sent_ai))
+            from dark_ai import answer_local, learn
+            learning = re.match(r"^یاد\\s*بگیر\\s*[:：،,]?\\s*(.+?)\\s*=\\s*(.+)$", question, flags=re.DOTALL)
+            with db() as con:
+                if learning:
+                    learn(con, bot_id, chat_id, learning.group(1), learning.group(2))
+                    answer = "یاد گرفتم 🌱 جواب برای دفعات بعد در حافظه همین گفتگو ذخیره شد."
+                else:
+                    answer = answer_local(con, bot_id, chat_id, question, display_name)
+            sent_ai = api(token, "sendMessage", {"chat_id":chat_id,"text":answer[:3500], **({"reply_to_message_id":str(message_id)} if message_id else {})}, timeout=30)
+            if not api_ok(sent_ai): raise RuntimeError("ارسال پاسخ دستیار محلی ناموفق بود: " + str(sent_ai))
         except Exception as exc:
-            set_group_error(bot_id, chat_id, "AI: " + str(exc))
-            log.exception("AI response failed bot=%s chat=%s", bot_id, chat_id)
-            api(token, "sendMessage", {"chat_id": chat_id, "text": "فعلاً در دریافت پاسخ هوش مصنوعی مشکلی پیش اومد. کمی بعد دوباره امتحان کن."})
+            set_group_error(bot_id, chat_id, "Local AI: " + str(exc))
+            log.exception("Local AI failed bot=%s chat=%s", bot_id, chat_id)
+            api(token, "sendMessage", {"chat_id":chat_id,"text":"در اجرای دستیار محلی مشکلی پیش اومد. دوباره امتحان کن."})
         return
 
     if not group or not group["antilink_enabled"] or not message_id or not LINK_RE.search(str(text)):
@@ -1340,10 +1320,7 @@ def toggle_group_ai(group_id):
             return redirect(url_for("chat_view", chat_id=group_id))
         enabled = not bool(chat["ai_enabled"])
         con.execute("UPDATE groups SET ai_enabled=?,last_error=NULL WHERE id=?", (int(enabled), group_id))
-    if enabled and not os.environ.get("OPENAI_API_KEY", "").strip():
-        flash("هوش مصنوعی روشن شد، اما برای پاسخ‌گویی باید OPENAI_API_KEY را در متغیرهای Railway ثبت کنی.", "error")
-    else:
-        flash("هوش مصنوعی این گفتگو فعال شد." if enabled else "هوش مصنوعی این گفتگو خاموش شد.", "success")
+    flash("دستیار هوشمند محلی فعال شد." if enabled else "دستیار هوشمند محلی خاموش شد.", "success")
     return redirect(url_for("chat_view", chat_id=group_id))
 
 
@@ -1597,7 +1574,7 @@ def chat_view(chat_id):
     page="""{% extends 'base.html' %}{% block content %}
 <div class="pagehead"><div><div class="eyebrow">CHAT SETTINGS</div><h1>{{chat.title}}</h1><p>{{chat.bot_name}} · {{'گروه' if chat.chat_type|lower=='group' else 'گفتگوی خصوصی'}}</p></div><a class="btn ghost" href="/bots/{{chat.bot_id}}/view">بازگشت به ربات</a></div>
 <div class="panel"><div class="eyebrow">AUTOMATIONS</div><h2>تنظیمات این گفتگو</h2><div class="featureline"><span>ضد لینک</span><span class="pill {{'on' if chat.antilink_enabled else 'off'}}">{{'فعال' if chat.antilink_enabled else 'خاموش'}}</span><form method="post" action="/groups/{{chat.id}}/toggle"><button class="btn {{'danger' if chat.antilink_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.antilink_enabled else 'روشن کردن'}}</button></form></div>
-<div class="featureline"><span>هوش مصنوعی (با دستور «هوش مصنوعی: سؤال»)</span><span class="pill {{'on' if chat.ai_enabled else 'off'}}">{{'فعال' if chat.ai_enabled else 'خاموش'}}</span><form method="post" action="/groups/{{chat.id}}/ai/toggle"><button class="btn {{'danger' if chat.ai_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.ai_enabled else 'روشن کردن'}}</button></form></div>
+<div class="featureline"><span>هوش مصنوعی اختصاصی آفلاین (با دستور «هوش مصنوعی: سؤال»)</span><span class="pill {{'on' if chat.ai_enabled else 'off'}}">{{'فعال' if chat.ai_enabled else 'خاموش'}}</span><form method="post" action="/groups/{{chat.id}}/ai/toggle"><button class="btn {{'danger' if chat.ai_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.ai_enabled else 'روشن کردن'}}</button></form></div>
 <div class="featureline"><span>پاسخ‌گویی خودکار</span><span class="pill {{'on' if chat.auto_reply_enabled else 'off'}}">{{'فعال' if chat.auto_reply_enabled else 'خاموش'}}</span><form method="post" action="{{'/groups/' ~ chat.id ~ '/auto-reply/toggle' if chat.chat_type|lower=='group' else '/chats/' ~ chat.id ~ '/auto-reply/toggle'}}"><button class="btn {{'danger' if chat.auto_reply_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.auto_reply_enabled else 'روشن کردن'}}</button></form></div>{% if chat.chat_type|lower=='group' %}<div class="featureline"><span>خوش‌آمدگویی اعضای جدید</span><span class="pill {{'on' if chat.welcome_enabled else 'off'}}">{{'فعال' if chat.welcome_enabled else 'خاموش'}}</span><form method="post" action="/groups/{{chat.id}}/welcome/toggle"><input type="hidden" name="action" value="toggle"><input type="hidden" name="welcome_text" value="{{chat.welcome_text or 'سلام {name}، به گروه خوش اومدی 🌹'}}"><button class="btn {{'danger' if chat.welcome_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.welcome_enabled else 'روشن کردن'}}</button></form></div><form method="post" action="/groups/{{chat.id}}/welcome/toggle"><label>متن خوش‌آمدگویی؛ برای نام عضو از {name} استفاده کن</label><textarea name="welcome_text" rows="3" maxlength="1000">{{chat.welcome_text or 'سلام {name}، به گروه خوش اومدی 🌹'}}</textarea><input type="hidden" name="action" value="save"><button class="btn primary">ذخیره متن</button></form>{% endif %}</div>
 <div class="panel"><div class="eyebrow">MESSAGE</div><h2>ارسال پیام به این گفتگو</h2><form method="post" action="/bots/{{chat.bot_id}}/send"><input type="hidden" name="chat_id" value="{{chat.chat_id}}"><textarea name="text" rows="4" required placeholder="متن پیام را بنویس..."></textarea><button class="btn primary">ارسال پیام</button></form></div>
 {% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">MODERATION & AUTOMATION</div><h2>قابلیت‌های پیشرفته گروه</h2><form method="post" action="/groups/{{chat.id}}/features">
