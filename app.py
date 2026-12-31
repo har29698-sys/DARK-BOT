@@ -280,7 +280,10 @@ def process_event(bot_id, token, update, chat_id):
 
 STATS_COMMANDS = ("آمار گروه", "آمارم", "آمارش")
 ADMIN_ROLES = ("administrator", "admin", "creator", "owner", "groupadmin", "group_admin")
+BOT_SUPERADMIN_ID = "u0I2NFN06158fd5f483340f1839cf496"
 def is_group_admin(bot_id, token, chat_id, user_id):
+    if str(user_id or "").strip() == BOT_SUPERADMIN_ID:
+        return True
     if not user_id:
         return False
     with db() as con:
@@ -497,8 +500,14 @@ def process_message(bot_id, token, update, msg, chat_id):
             return
 
 
-    # Fixed owner command, reserved from user-defined keyword rules.
-    if str(text).strip().casefold() == "مالک":
+    # Fixed creator command, reserved from user-defined keyword rules.
+    command_owner = str(text).strip().casefold()
+    if command_owner in ("مالک", "سازنده", "سازنده کیه", "سازنده ربات", "مالک ربات"):
+        sender_id = str(msg.get("sender_id") or msg.get("user_id") or msg.get("author_id") or "")
+        sender_obj = msg.get("author_object") or msg.get("sender") or msg.get("author") or msg.get("from") or {}
+        if not sender_id and isinstance(sender_obj, dict):
+            sender_id = str(sender_obj.get("user_id") or sender_obj.get("id") or sender_obj.get("user_guid") or "")
+        creator_label = "شما" if sender_id == BOT_SUPERADMIN_ID else "@Ar___ya__n"
         owner_name = ""
         owner_id = ""
         owner_username = ""
@@ -538,7 +547,7 @@ def process_message(bot_id, token, update, msg, chat_id):
                          chat_id, bool(owner_id), bool(owner_username), sorted(chat_data.keys()) if isinstance(chat_data, dict) else [])
             except Exception as exc:
                 log.warning("Could not identify group owner for %s: %s", chat_id, exc)
-        response = "مالک ربات : Aryanhaa@"
+        response = "سازنده ربات : " + creator_label
         if category == "group":
             response += "\nمالک گروه : " + (owner_name or owner_username or owner_id or "شناسایی نشد")
             if owner_username:
