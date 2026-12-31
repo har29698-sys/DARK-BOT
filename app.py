@@ -487,18 +487,18 @@ def process_message(bot_id, token, update, msg, chat_id):
                 payload["disable_notification"] = False
             try:
                 result = api(token, method, payload, timeout=15)
-                if api_ok(result):
+                if api_ok(result) or result.get("data") is True or result.get("result") is True:
                     answer = "📌 پیام با موفقیت سنجاق شد." if method == "pinChatMessage" else "📍 سنجاق پیام برداشته شد."
                 else:
                     detail = result.get("description") or result.get("message") or result.get("status_det") or str(result)
-                    answer = "عملیات انجام نشد؛ مطمئن شو ربات اجازه سنجاق‌کردن پیام را دارد. جزئیات: " + str(detail)[:160]
+                    answer = "عملیات انجام نشد. دسترسی «سنجاق پیام» ربات و ادمین بودنش را بررسی کن. خطا: " + str(detail)[:160]
                     set_group_error(bot_id, chat_id, detail)
                 api(token, "sendMessage", {"chat_id": chat_id, "text": answer, "reply_to_message_id": str(message_id or "")})
             except Exception as exc:
                 set_group_error(bot_id, chat_id, exc)
                 log.exception("Pin command failed method=%s chat=%s", method, chat_id)
                 try:
-                    api(token, "sendMessage", {"chat_id": chat_id, "text": "سنجاق‌کردن پیام ناموفق بود؛ دسترسی ربات و شناسه پیام را بررسی کن.", "reply_to_message_id": str(message_id or "")})
+                    api(token, "sendMessage", {"chat_id": chat_id, "text": "سنجاق‌کردن پیام ناموفق بود. ربات باید ادمین و دارای دسترسی سنجاق پیام باشد. خطا: " + str(exc)[:120], "reply_to_message_id": str(message_id or "")})
                 except Exception:
                     pass
             return
@@ -531,7 +531,12 @@ def process_message(bot_id, token, update, msg, chat_id):
                 else:
                     con.execute("UPDATE member_stats SET muted_until=0 WHERE bot_id=? AND chat_id=? AND user_id=?",(bot_id,chat_id,str(target_id)))
                     answer="🔊 سکوت "+str(target_name)+" برداشته شد."
-            api(token,"sendMessage",{"chat_id":chat_id,"text":answer})
+            # Send the moderation result as a reply to the member's original message.
+            notice = ("⚠️ " + str(target_name) + "، شما اخطار دریافت کردید.") if action == "warn" else (
+                "🔇 " + str(target_name) + "، شما به مدت " + str(minutes) + " دقیقه سکوت شدید."
+                if action == "mute" else "🔊 " + str(target_name) + "، سکوت شما برداشته شد."
+            )
+            api(token,"sendMessage",{"chat_id":chat_id,"text":notice,"reply_to_message_id":str(reply_message_id)})
             return
 
 
