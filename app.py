@@ -899,7 +899,7 @@ def process_message(bot_id, token, update, msg, chat_id):
             log.exception("Group auto reply request failed")
 
     # Search the public web for user-requested media, documents, apps and other resources.
-    download_match = re.match(r"^(?:دانلود|جستجو|پیدا کن)\\s*[:：]?\\s*(.+)$", str(text or "").strip(), flags=re.DOTALL | re.IGNORECASE)
+    download_match = re.match(r"^(?:دانلود|جستجو|پیدا کن)\s*[:：]?\s*(.+)$", str(text or "").strip(), flags=re.DOTALL | re.IGNORECASE)
     if download_match:
         query = download_match.group(1).strip()
         try:
@@ -908,10 +908,10 @@ def process_message(bot_id, token, update, msg, chat_id):
             if results:
                 lines = ["🔎 نتایج جست‌وجو برای: " + query, ""]
                 for number, item in enumerate(results, 1):
-                    lines.append(f"{number}. {item['title']}\\n{item['url']}")
+                    lines.append(f"{number}. {item['title']}\n{item['url']}")
                 lines.append("")
                 lines.append("برای فایل‌های دارای حق نشر، ربات لینک منبع مجاز را می‌فرستد و نسخه غیرمجاز را دانلود نمی‌کند.")
-                answer_text = "\\n".join(lines)[:3500]
+                answer_text = "\n".join(lines)[:3500]
             else:
                 answer_text = "نتیجه مناسبی پیدا نکردم. عبارت دقیق‌تری امتحان کن."
             payload = {"chat_id":chat_id,"text":answer_text}
