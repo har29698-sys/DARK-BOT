@@ -119,6 +119,10 @@ def init_db():
             bot_id INTEGER NOT NULL, chat_id TEXT NOT NULL, message_id TEXT NOT NULL,
             user_id TEXT NOT NULL, display_name TEXT DEFAULT '', created_at REAL NOT NULL,
             PRIMARY KEY(bot_id,chat_id,message_id))""")
+        con.execute("""CREATE TABLE IF NOT EXISTS message_history(
+            bot_id INTEGER NOT NULL, chat_id TEXT NOT NULL, message_id TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            PRIMARY KEY(bot_id,chat_id,message_id))""")
         con.execute("""CREATE TABLE IF NOT EXISTS support_tickets(
             id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             subject TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
@@ -401,6 +405,15 @@ def process_message(bot_id, token, update, msg, chat_id):
                         log.exception("Group member event message failed type=%s", event_types)
     message_id = msg.get("message_id")
     text = msg.get("text") or msg.get("caption") or ""
+    if category == "group" and message_id:
+        try:
+            with db() as con:
+                con.execute("""INSERT OR IGNORE INTO message_history(bot_id,chat_id,message_id,created_at)
+                    VALUES(?,?,?,?)""", (bot_id,chat_id,str(message_id),time.time()))
+                con.execute("DELETE FROM message_history WHERE bot_id=? AND chat_id=? AND created_at<?",
+                            (bot_id,chat_id,time.time()-7*86400))
+        except Exception:
+            log.exception("Could not cache group message for delete command")
 
     # Cache recent message authors because Rubika often sends only the
     # reply_to_message_id field, not the full replied-to message object.
@@ -472,7 +485,43 @@ def process_message(bot_id, token, update, msg, chat_id):
                 target_id = cached["user_id"]
                 target_name = target_name or cached["display_name"]
         target_name = target_name or str(target_id or "")
-        command = " ".join(command_text.replace("ي", "ی").replace("آمار‌", "آمار").split())
+        command = " ".join(command_text.replace("ي", "ی").replace("ك", "ک").replace("آمار‌", "آمار").split())
+        delete_match = re.fullmatch(r"حذف\\s+([0-9۰-۹٠-٩]+)", command)
+        if delete_match:
+            caller = msg.get("sender_id") or msg.get("user_id") or msg.get("author_id")
+            caller_obj = msg.get("author_object") or msg.get("sender") or msg.get("author") or msg.get("from") or {}
+            if not caller and isinstance(caller_obj, dict):
+                caller = caller_obj.get("user_id") or caller_obj.get("id") or caller_obj.get("user_guid")
+            if not is_group_admin(bot_id, token, chat_id, str(caller or "")):
+                api(token, "sendMessage", {"chat_id":chat_id,"text":"این دستور فقط برای ادمین‌ها و مالک گروه فعاله.","reply_to_message_id":str(message_id or "")})
+                return
+            digits = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+            count = int(delete_match.group(1).translate(digits))
+            if count < 1 or count > 100:
+                api(token, "sendMessage", {"chat_id":chat_id,"text":"تعداد حذف باید بین ۱ تا ۱۰۰ پیام باشه.","reply_to_message_id":str(message_id or "")})
+                return
+            with db() as con:
+                rows = con.execute("""SELECT message_id FROM message_history
+                    WHERE bot_id=? AND chat_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?""",
+                    (bot_id,chat_id,count)).fetchall()
+            if not rows:
+                api(token, "sendMessage", {"chat_id":chat_id,"text":"پیامی برای حذف پیدا نشد.","reply_to_message_id":str(message_id or "")})
+                return
+            deleted = 0
+            failed = 0
+            for row in rows:
+                try:
+                    result = api(token, "deleteMessage", {"chat_id":chat_id,"message_id":str(row["message_id"])}, timeout=10)
+                    if api_ok(result) or result.get("data") is True or result.get("result") is True:
+                        deleted += 1
+                    else:
+                        failed += 1
+                        log.warning("deleteMessage failed chat=%s message=%s result=%s",chat_id,row["message_id"],result)
+                except Exception as exc:
+                    failed += 1
+                    log.warning("deleteMessage exception chat=%s message=%s error=%s",chat_id,row["message_id"],exc)
+            api(token, "sendMessage", {"chat_id":chat_id,"text":f"🧹 حذف انجام شد: {deleted} پیام پاک شد." + (f"\\n⚠️ حذف {failed} پیام ناموفق بود." if failed else "")})
+            return
         if command in STATS_COMMANDS:
             me = str(msg.get("sender_id") or msg.get("user_id") or msg.get("author_id") or "")
             try:
