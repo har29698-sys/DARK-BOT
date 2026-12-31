@@ -423,7 +423,7 @@ def process_message(bot_id, token, update, msg, chat_id):
     text = msg.get("text") or msg.get("caption") or ""
 
     # Text-to-speech: "تبدیل : متن" -> Persian voice message.
-    tts_match = re.fullmatch(r"تبدیل\\s*[:：]\\s*(.+)", str(text).strip(), flags=re.DOTALL)
+    tts_match = re.fullmatch(r"تبدیل\s*[:：]\s*(.+)", str(text).strip(), flags=re.DOTALL)
     if tts_match:
         spoken_text = tts_match.group(1).strip()
         if not spoken_text:
