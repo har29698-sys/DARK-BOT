@@ -468,6 +468,41 @@ def process_message(bot_id, token, update, msg, chat_id):
                 set_group_error(bot_id, chat_id, exc)
                 log.exception("Stats command failed")
             return
+        # Pin/unpin the message being replied to. Only verified group admins may use these commands.
+        pin_command = " ".join(command_text.replace("ي", "ی").replace("ك", "ک").split())
+        if pin_command in ("پین", "برداشتن پین"):
+            caller = msg.get("sender_id") or msg.get("user_id") or msg.get("author_id")
+            caller_obj = msg.get("author_object") or msg.get("sender") or msg.get("author") or msg.get("from") or {}
+            if not caller and isinstance(caller_obj, dict):
+                caller = caller_obj.get("user_id") or caller_obj.get("id") or caller_obj.get("user_guid")
+            if not is_group_admin(bot_id, token, chat_id, str(caller or "")):
+                api(token, "sendMessage", {"chat_id": chat_id, "text": "این دستور فقط برای ادمین‌ها و مالک گروه فعاله.", "reply_to_message_id": str(message_id or "")})
+                return
+            if not reply_message_id:
+                api(token, "sendMessage", {"chat_id": chat_id, "text": "برای اجرای این دستور، روی پیام موردنظر ریپلای کن.", "reply_to_message_id": str(message_id or "")})
+                return
+            method = "pinChatMessage" if pin_command == "پین" else "unpinChatMessage"
+            payload = {"chat_id": chat_id, "message_id": str(reply_message_id)}
+            if method == "pinChatMessage":
+                payload["disable_notification"] = False
+            try:
+                result = api(token, method, payload, timeout=15)
+                if api_ok(result):
+                    answer = "📌 پیام با موفقیت سنجاق شد." if method == "pinChatMessage" else "📍 سنجاق پیام برداشته شد."
+                else:
+                    detail = result.get("description") or result.get("message") or result.get("status_det") or str(result)
+                    answer = "عملیات انجام نشد؛ مطمئن شو ربات اجازه سنجاق‌کردن پیام را دارد. جزئیات: " + str(detail)[:160]
+                    set_group_error(bot_id, chat_id, detail)
+                api(token, "sendMessage", {"chat_id": chat_id, "text": answer, "reply_to_message_id": str(message_id or "")})
+            except Exception as exc:
+                set_group_error(bot_id, chat_id, exc)
+                log.exception("Pin command failed method=%s chat=%s", method, chat_id)
+                try:
+                    api(token, "sendMessage", {"chat_id": chat_id, "text": "سنجاق‌کردن پیام ناموفق بود؛ دسترسی ربات و شناسه پیام را بررسی کن.", "reply_to_message_id": str(message_id or "")})
+                except Exception:
+                    pass
+            return
+
         mute_match = re.fullmatch(r"سکوت\s+(\d+)\s*(دقیقه|ساعت)?", command_text)
         action = "warn" if command_text == "اخطار" else ("unmute" if command_text in ("رفع سکوت", "آزاد") else ("mute" if mute_match else ""))
         if action:
