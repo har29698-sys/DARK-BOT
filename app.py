@@ -94,7 +94,7 @@ def init_db():
         else: log.warning("Set ADMIN_USERNAME and ADMIN_PASSWORD in Railway.")
         for table, additions in {
             "bots": [("last_error", "TEXT"), ("last_seen", "TIMESTAMP"), ("offset_id", "TEXT")],
-            "groups": [("chat_type", "TEXT DEFAULT ''"), ("auto_reply_enabled", "INTEGER NOT NULL DEFAULT 0"), ("ai_enabled", "INTEGER NOT NULL DEFAULT 0"), ("welcome_enabled", "INTEGER NOT NULL DEFAULT 0"), ("welcome_text", "TEXT NOT NULL DEFAULT 'سلام {name}، به گروه خوش اومدی 🌹'"),
+            "groups": [("chat_type", "TEXT DEFAULT ''"), ("auto_reply_enabled", "INTEGER NOT NULL DEFAULT 0"), ("welcome_enabled", "INTEGER NOT NULL DEFAULT 0"), ("welcome_text", "TEXT NOT NULL DEFAULT 'سلام {name}، به گروه خوش اومدی 🌹'"),
                        ("goodbye_enabled","INTEGER NOT NULL DEFAULT 0"),("goodbye_text","TEXT NOT NULL DEFAULT '{name} از گروه خارج شد.'"),
                        ("flood_enabled","INTEGER NOT NULL DEFAULT 0"),("number_filter_enabled","INTEGER NOT NULL DEFAULT 0"),
                        ("mention_filter_enabled","INTEGER NOT NULL DEFAULT 0"),("warning_enabled","INTEGER NOT NULL DEFAULT 0"),
@@ -777,7 +777,7 @@ def process_message(bot_id, token, update, msg, chat_id):
         display_name = str(msg.get("sender_name") or msg.get("author_name") or sender or "عضو")
     with db() as con:
         group = con.execute(
-            """SELECT antilink_enabled,auto_reply_enabled,ai_enabled,flood_enabled,
+            """SELECT antilink_enabled,auto_reply_enabled,flood_enabled,
                       number_filter_enabled,mention_filter_enabled,warning_enabled,warning_limit,points_enabled,lock_enabled,
                       lock_start,lock_end,deleted_count FROM groups WHERE bot_id=? AND chat_id=?""",
             (bot_id, chat_id)).fetchone()
