@@ -871,20 +871,6 @@ def process_message(bot_id, token, update, msg, chat_id):
             api(token, "sendMessage", payload)
         return
 
-    # Self-hosted language model (Ollama); no third-party AI API or answer-learning.
-    ai_match = re.match(r"^(?:هوش\\s*مصنوعی|ربات\\s*هوشمند)\\s*[:：،,]?\\s*(.+)$", str(text or "").strip(), flags=re.DOTALL | re.IGNORECASE)
-    if group["ai_enabled"] and ai_match:
-        question = ai_match.group(1).strip()
-        try:
-            from dark_ai import answer
-            response_text = answer(question)
-            sent_ai = api(token, "sendMessage", {"chat_id":chat_id,"text":response_text[:3500], **({"reply_to_message_id":str(message_id)} if message_id else {})}, timeout=30)
-            if not api_ok(sent_ai): raise RuntimeError("ارسال پاسخ هوش مصنوعی ناموفق بود: " + str(sent_ai))
-        except Exception as exc:
-            set_group_error(bot_id, chat_id, "Self-hosted AI: " + str(exc))
-            log.exception("Self-hosted AI failed bot=%s chat=%s", bot_id, chat_id)
-            api(token, "sendMessage", {"chat_id":chat_id,"text":"ارتباط با موتور هوش مصنوعی برقرار نشد؛ کمی بعد دوباره امتحان کن."})
-        return
 
     if not group or not group["antilink_enabled"] or not message_id or not LINK_RE.search(str(text)):
         return
@@ -1273,24 +1259,6 @@ def toggle_auto_reply(chat_id):
     return redirect(url_for("dashboard"))
 
 
-@app.route("/groups/<int:group_id>/ai/toggle", methods=["POST"])
-@login_required
-def toggle_group_ai(group_id):
-    with db() as con:
-        chat = con.execute("""SELECT g.*,b.enabled AS bot_enabled FROM groups g
-            JOIN bots b ON b.id=g.bot_id
-            WHERE g.id=? AND b.user_id=?""", (group_id, session["user_id"])).fetchone()
-        if not chat:
-            return "گفتگو پیدا نشد.", 404
-        if not chat["bot_enabled"]:
-            flash("ابتدا خود ربات را روشن کن.", "error")
-            return redirect(url_for("chat_view", chat_id=group_id))
-        enabled = not bool(chat["ai_enabled"])
-        con.execute("UPDATE groups SET ai_enabled=?,last_error=NULL WHERE id=?", (int(enabled), group_id))
-    flash("دستیار هوشمند محلی فعال شد." if enabled else "دستیار هوشمند محلی خاموش شد.", "success")
-    return redirect(url_for("chat_view", chat_id=group_id))
-
-
 @app.route("/groups/<int:group_id>/features", methods=["POST"])
 @login_required
 def save_group_features(group_id):
@@ -1523,7 +1491,7 @@ def chat_view(chat_id):
     page="""{% extends 'base.html' %}{% block content %}
 <div class="pagehead"><div><div class="eyebrow">CHAT SETTINGS</div><h1>{{chat.title}}</h1><p>{{chat.bot_name}} · {{'گروه' if chat.chat_type|lower=='group' else 'گفتگوی خصوصی'}}</p></div><a class="btn ghost" href="/bots/{{chat.bot_id}}/view">بازگشت به ربات</a></div>
 <div class="panel"><div class="eyebrow">AUTOMATIONS</div><h2>تنظیمات این گفتگو</h2><div class="featureline"><span>ضد لینک</span><span class="pill {{'on' if chat.antilink_enabled else 'off'}}">{{'فعال' if chat.antilink_enabled else 'خاموش'}}</span><form method="post" action="/groups/{{chat.id}}/toggle"><button class="btn {{'danger' if chat.antilink_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.antilink_enabled else 'روشن کردن'}}</button></form></div>
-<div class="featureline"><span>هوش مصنوعی اختصاصی آفلاین (با دستور «هوش مصنوعی: سؤال»)</span><span class="pill {{'on' if chat.ai_enabled else 'off'}}">{{'فعال' if chat.ai_enabled else 'خاموش'}}</span><form method="post" action="/groups/{{chat.id}}/ai/toggle"><button class="btn {{'danger' if chat.ai_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.ai_enabled else 'روشن کردن'}}</button></form></div>
+
 <div class="featureline"><span>پاسخ‌گویی خودکار</span><span class="pill {{'on' if chat.auto_reply_enabled else 'off'}}">{{'فعال' if chat.auto_reply_enabled else 'خاموش'}}</span><form method="post" action="{{'/groups/' ~ chat.id ~ '/auto-reply/toggle' if chat.chat_type|lower=='group' else '/chats/' ~ chat.id ~ '/auto-reply/toggle'}}"><button class="btn {{'danger' if chat.auto_reply_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.auto_reply_enabled else 'روشن کردن'}}</button></form></div></div>
 <div class="panel"><div class="eyebrow">MESSAGE</div><h2>ارسال پیام به این گفتگو</h2><form method="post" action="/bots/{{chat.bot_id}}/send"><input type="hidden" name="chat_id" value="{{chat.chat_id}}"><textarea name="text" rows="4" required placeholder="متن پیام را بنویس..."></textarea><button class="btn primary">ارسال پیام</button></form></div>
 {% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">MODERATION & AUTOMATION</div><h2>قابلیت‌های پیشرفته گروه</h2><form method="post" action="/groups/{{chat.id}}/features">
