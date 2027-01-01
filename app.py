@@ -816,6 +816,9 @@ def process_message(bot_id, token, update, msg, chat_id):
                     result = api(token, "pinChatMessage", {"chat_id": chat_id, "message_id": str(reply_message_id)})
                     if api_ok(result):
                         answer_text = "📌 پیام سنجاق شد."
+                    elif result.get("dev_message") == "Invalid Method":
+                        log.warning("pinChatMessage not available for bots: %s", result)
+                        answer_text = "روبیکا فعلاً امکان سنجاق کردن پیام را به ربات‌ها نمی‌دهد."
                     else:
                         log.warning("pinChatMessage failed: %s", result)
                         answer_text = "سنجاق نشد. دسترسی ادمین ربات را بررسی کن."
