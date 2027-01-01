@@ -126,3 +126,28 @@ input:focus,textarea:focus,select:focus{border-color:#398bff;box-shadow:0 0 0 3p
 }
 @keyframes blueEnter{from{opacity:.82;transform:translateY(7px)}to{opacity:1;transform:translateY(0)}}
 ::selection{background:#398bff55;color:#fff}
+
+
+/* Complete red-to-blue palette override: visual styling only */
+:root{
+ --accent:#398bff;
+ --bg:#0b1224;
+ --surface:#111d35;
+ --raise:#192b4b;
+ --line:#29466f;
+ --text:#edf5ff;
+ --muted:#9bb1d0;
+}
+.brand b,.mainnav a.active,.profilehero .count,.back,.switch a{color:#65aaff}
+.mark,.primary,.btn.primary,.tabs a.active{
+ background:linear-gradient(120deg,#286ee8,#20a8ed);
+}
+.hero{
+ background:linear-gradient(130deg,#1557c8,#168edb 58%,#28b9e9);
+}
+.alert.error{background:#172f55;color:#c7e2ff;border:1px solid #285c9d}
+.danger,.stop,.delete{background:#243e68;color:#d5e8ff}
+.pill.off{background:#203654;color:#a9c3e5}
+input:focus,textarea:focus,select:focus{border-color:#398bff;box-shadow:0 0 0 3px #398bff22}
+.switcher:checked,button.switcher.on{background:#398bff}
+.progress i{background:linear-gradient(90deg,#2874ed,#35c5ff)}
