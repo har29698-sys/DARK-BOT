@@ -232,7 +232,7 @@ def discover_group(bot_id, token, chat_id, update, message):
     return category
 
 def process_event(bot_id, token, update, chat_id):
-    """Register chat events and welcome newly joined members."""
+    """Register chat events: bot added, permissions changed, bot removed."""
     event = update.get("event_data") or {}
     event_type = str(event.get("type") or update.get("type") or "")
     if event_type == "BotRemoved":
@@ -241,47 +241,6 @@ def process_event(bot_id, token, update, chat_id):
         return
     if event_type in ("BotJoined", "BotPermissionsChanged"):
         discover_group(bot_id, token, chat_id, update, {})
-    candidates = []
-    for src in (event, update):
-        if not isinstance(src, dict): continue
-        for key in ("new_chat_member", "new_member", "member", "user", "new_user", "joined_user"):
-            val = src.get(key)
-            if isinstance(val, dict): candidates.append(val)
-        for key in ("new_members", "members"):
-            val = src.get(key)
-            if isinstance(val, list): candidates.extend(x for x in val if isinstance(x, dict))
-    names = []
-    departed = []
-    for member in candidates:
-        status = str(member.get("status") or member.get("member_status") or "").lower()
-        name = str(member.get("first_name") or member.get("name") or member.get("username") or "").strip()
-        if status in ("left", "kicked", "banned"): departed.append(name or "یکی از اعضا")
-        elif name: names.append(name)
-    # EventData-only updates may identify the join event but omit member details.
-    if event_type in ("AddedGroupMembers", "JoinedGroupByLink") and not names:
-        names = ["دوست جدید"]
-    log.info("EventData received bot=%s event_type=%s chat_id=%s members=%s",
-             bot_id, event_type or "unknown", chat_id, len(candidates))
-    if departed and chat_id:
-        with db() as con:
-            g=con.execute("SELECT chat_type,goodbye_enabled,goodbye_text FROM groups WHERE bot_id=? AND chat_id=?",(bot_id,chat_id)).fetchone()
-        if g and str(g["chat_type"]).lower()=="group" and g["goodbye_enabled"]:
-            for name in departed:
-                try: api(token,"sendMessage",{"chat_id":chat_id,"text":(g["goodbye_text"] or "{name} از گروه خارج شد.").replace("{name}",name)})
-                except Exception as exc: set_group_error(bot_id,chat_id,exc)
-    if not chat_id or not names:
-        return
-    with db() as con:
-        group = con.execute("SELECT chat_type,welcome_enabled,welcome_text FROM groups WHERE bot_id=? AND chat_id=?", (bot_id,chat_id)).fetchone()
-    if not group or str(group["chat_type"]).lower() != "group" or not group["welcome_enabled"]: return
-    template = group["welcome_text"] or "سلام {name}، به گروه خوش اومدی 🌹"
-    for name in names:
-        try:
-            result = api(token, "sendMessage", {"chat_id":chat_id,"text":template.replace("{name}",name).replace("{username}",name)})
-            if not api_ok(result): set_group_error(bot_id,chat_id,result.get("description") or result.get("message") or str(result))
-        except Exception as exc:
-            set_group_error(bot_id,chat_id,exc)
-            log.exception("Welcome message failed")
 
 STATS_COMMANDS = ("آمار گروه", "آمارم", "آمارش")
 ADMIN_ROLES = ("administrator", "admin", "creator", "owner", "groupadmin", "group_admin")
@@ -383,51 +342,6 @@ def process_message(bot_id, token, update, msg, chat_id):
     if not chat_id:
         return
     category = discover_group(bot_id, token, chat_id, update, msg)
-    # Rubika member join/leave notifications arrive as service messages whose
-    # event_data.type is AddedGroupMembers, JoinedGroupByLink, or LeaveGroup.
-    if category == "group":
-        event_sources = [x for x in (msg.get("event_data"), update.get("event_data")) if isinstance(x, dict)]
-        event_types = [str(x.get("type") or "").strip() for x in event_sources]
-        join_event = any(x in ("AddedGroupMembers", "JoinedGroupByLink") for x in event_types)
-        leave_event = "LeaveGroup" in event_types
-        members = []
-        for src in [msg, update] + event_sources:
-            if not isinstance(src, dict): continue
-            for key in ("new_chat_members", "new_members", "added_members", "members", "users",
-                        "new_chat_member", "new_member", "joined_user", "added_user", "member", "user"):
-                value = src.get(key)
-                if isinstance(value, dict): members.append(value)
-                elif isinstance(value, list): members.extend(x if isinstance(x, dict) else {"user_id": x} for x in value if x)
-        # Some join-by-link service events contain no member object; still send the configured welcome.
-        if join_event and not members:
-            actor = msg.get("sender_id") or msg.get("user_id") or msg.get("author_id")
-            author = msg.get("author_object") or msg.get("sender") or msg.get("author") or {}
-            if isinstance(author, dict):
-                actor = actor or author.get("user_id") or author.get("id") or author.get("user_guid")
-                actor_name = author.get("first_name") or author.get("name") or author.get("username")
-            else: actor_name = ""
-            members = [{"user_id": actor, "name": actor_name or "دوست جدید"}]
-        if join_event or leave_event:
-            with db() as con:
-                welcome = con.execute("SELECT welcome_enabled,welcome_text,goodbye_enabled,goodbye_text FROM groups WHERE bot_id=? AND chat_id=?",
-                                      (bot_id,chat_id)).fetchone()
-            if welcome:
-                for member in members:
-                    first = str(member.get("first_name") or member.get("name") or "").strip()
-                    last = str(member.get("last_name") or "").strip()
-                    name = (first + " " + last).strip() or str(member.get("username") or member.get("user_id") or "دوست جدید")
-                    if join_event and welcome["welcome_enabled"]:
-                        template = welcome["welcome_text"] or "سلام {name}، به گروه خوش اومدی 🌹"
-                    elif leave_event and welcome["goodbye_enabled"]:
-                        template = welcome["goodbye_text"] or "{name} از گروه خارج شد."
-                    else: continue
-                    try:
-                        result = api(token,"sendMessage",{"chat_id":chat_id,"text":template.replace("{name}",name).replace("{username}",str(member.get("username") or name))})
-                        if not api_ok(result):
-                            set_group_error(bot_id,chat_id,result.get("description") or result.get("message") or str(result))
-                    except Exception as exc:
-                        set_group_error(bot_id,chat_id,exc)
-                        log.exception("Group member event message failed type=%s", event_types)
     message_id = msg.get("message_id")
     text = msg.get("text") or msg.get("caption") or ""
 
@@ -1374,39 +1288,21 @@ def toggle_group_ai(group_id):
     return redirect(url_for("chat_view", chat_id=group_id))
 
 
-@app.route("/groups/<int:group_id>/welcome/toggle", methods=["POST"])
-@login_required
-def toggle_group_welcome(group_id):
-    welcome_text=request.form.get("welcome_text","").strip()[:1000]
-    with db() as con:
-        group=con.execute("""SELECT g.*,b.enabled AS bot_enabled FROM groups g JOIN bots b ON b.id=g.bot_id WHERE g.id=? AND b.user_id=? AND LOWER(g.chat_type)='group'""",(group_id,session["user_id"])).fetchone()
-        if not group: return "گروه پیدا نشد.",404
-        if not group["bot_enabled"]:
-            flash("ابتدا خود ربات را روشن کن.","error")
-            return redirect(url_for("chat_view",chat_id=group_id))
-        enabled=bool(group["welcome_enabled"])
-        if request.form.get("action") == "toggle": enabled=not enabled
-        if not welcome_text: welcome_text=group["welcome_text"] or "سلام {name}، به گروه خوش اومدی 🌹"
-        con.execute("UPDATE groups SET welcome_enabled=?,welcome_text=? WHERE id=?",(int(enabled),welcome_text,group_id))
-    flash("خوش‌آمدگویی فعال شد." if enabled else "خوش‌آمدگویی خاموش شد.","success")
-    return redirect(url_for("chat_view",chat_id=group_id))
-
 @app.route("/groups/<int:group_id>/features", methods=["POST"])
 @login_required
 def save_group_features(group_id):
-    keys=("flood_enabled","number_filter_enabled","mention_filter_enabled","warning_enabled","points_enabled","goodbye_enabled","lock_enabled")
+    keys=("flood_enabled","number_filter_enabled","mention_filter_enabled","warning_enabled","points_enabled","lock_enabled")
     values={k:int(request.form.get(k)=="1") for k in keys}
     start=request.form.get("lock_start","23:00"); end=request.form.get("lock_end","07:00")
     import re as _re
     if not _re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",start) or not _re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",end):
         flash("ساعت قفل معتبر نیست.","error"); return redirect(url_for("chat_view",chat_id=group_id))
-    goodbye=request.form.get("goodbye_text","{name} از گروه خارج شد.").strip()[:1000]
     with db() as con:
         g=con.execute("SELECT g.id FROM groups g JOIN bots b ON b.id=g.bot_id WHERE g.id=? AND b.user_id=? AND LOWER(g.chat_type)='group'",(group_id,session["user_id"])).fetchone()
         if not g: return "گروه پیدا نشد",404
         con.execute("""UPDATE groups SET flood_enabled=?,number_filter_enabled=?,mention_filter_enabled=?,
-            warning_enabled=?,points_enabled=?,goodbye_enabled=?,lock_enabled=?,lock_start=?,lock_end=?,goodbye_text=?
-            WHERE id=?""",tuple(values[k] for k in keys)+(start,end,goodbye,group_id))
+            warning_enabled=?,points_enabled=?,lock_enabled=?,lock_start=?,lock_end=?
+            WHERE id=?""",tuple(values[k] for k in keys)+(start,end,group_id))
     flash("تنظیمات قابلیت‌های گروه ذخیره شد.","success")
     return redirect(url_for("chat_view",chat_id=group_id))
 
@@ -1625,12 +1521,12 @@ def chat_view(chat_id):
 <div class="pagehead"><div><div class="eyebrow">CHAT SETTINGS</div><h1>{{chat.title}}</h1><p>{{chat.bot_name}} · {{'گروه' if chat.chat_type|lower=='group' else 'گفتگوی خصوصی'}}</p></div><a class="btn ghost" href="/bots/{{chat.bot_id}}/view">بازگشت به ربات</a></div>
 <div class="panel"><div class="eyebrow">AUTOMATIONS</div><h2>تنظیمات این گفتگو</h2><div class="featureline"><span>ضد لینک</span><span class="pill {{'on' if chat.antilink_enabled else 'off'}}">{{'فعال' if chat.antilink_enabled else 'خاموش'}}</span><form method="post" action="/groups/{{chat.id}}/toggle"><button class="btn {{'danger' if chat.antilink_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.antilink_enabled else 'روشن کردن'}}</button></form></div>
 <div class="featureline"><span>هوش مصنوعی اختصاصی آفلاین (با دستور «هوش مصنوعی: سؤال»)</span><span class="pill {{'on' if chat.ai_enabled else 'off'}}">{{'فعال' if chat.ai_enabled else 'خاموش'}}</span><form method="post" action="/groups/{{chat.id}}/ai/toggle"><button class="btn {{'danger' if chat.ai_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.ai_enabled else 'روشن کردن'}}</button></form></div>
-<div class="featureline"><span>پاسخ‌گویی خودکار</span><span class="pill {{'on' if chat.auto_reply_enabled else 'off'}}">{{'فعال' if chat.auto_reply_enabled else 'خاموش'}}</span><form method="post" action="{{'/groups/' ~ chat.id ~ '/auto-reply/toggle' if chat.chat_type|lower=='group' else '/chats/' ~ chat.id ~ '/auto-reply/toggle'}}"><button class="btn {{'danger' if chat.auto_reply_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.auto_reply_enabled else 'روشن کردن'}}</button></form></div>{% if chat.chat_type|lower=='group' %}<div class="featureline"><span>خوش‌آمدگویی اعضای جدید</span><span class="pill {{'on' if chat.welcome_enabled else 'off'}}">{{'فعال' if chat.welcome_enabled else 'خاموش'}}</span><form method="post" action="/groups/{{chat.id}}/welcome/toggle"><input type="hidden" name="action" value="toggle"><input type="hidden" name="welcome_text" value="{{chat.welcome_text or 'سلام {name}، به گروه خوش اومدی 🌹'}}"><button class="btn {{'danger' if chat.welcome_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.welcome_enabled else 'روشن کردن'}}</button></form></div><form method="post" action="/groups/{{chat.id}}/welcome/toggle"><label>متن خوش‌آمدگویی؛ برای نام عضو از {name} استفاده کن</label><textarea name="welcome_text" rows="3" maxlength="1000">{{chat.welcome_text or 'سلام {name}، به گروه خوش اومدی 🌹'}}</textarea><input type="hidden" name="action" value="save"><button class="btn primary">ذخیره متن</button></form>{% endif %}</div>
+<div class="featureline"><span>پاسخ‌گویی خودکار</span><span class="pill {{'on' if chat.auto_reply_enabled else 'off'}}">{{'فعال' if chat.auto_reply_enabled else 'خاموش'}}</span><form method="post" action="{{'/groups/' ~ chat.id ~ '/auto-reply/toggle' if chat.chat_type|lower=='group' else '/chats/' ~ chat.id ~ '/auto-reply/toggle'}}"><button class="btn {{'danger' if chat.auto_reply_enabled else 'success'}}" {{'disabled' if not chat.bot_enabled else ''}}>{{'خاموش کردن' if chat.auto_reply_enabled else 'روشن کردن'}}</button></form></div></div>
 <div class="panel"><div class="eyebrow">MESSAGE</div><h2>ارسال پیام به این گفتگو</h2><form method="post" action="/bots/{{chat.bot_id}}/send"><input type="hidden" name="chat_id" value="{{chat.chat_id}}"><textarea name="text" rows="4" required placeholder="متن پیام را بنویس..."></textarea><button class="btn primary">ارسال پیام</button></form></div>
 {% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">MODERATION & AUTOMATION</div><h2>قابلیت‌های پیشرفته گروه</h2><form method="post" action="/groups/{{chat.id}}/features">
-{% for key,label in [('flood_enabled','ضد فلود'),('number_filter_enabled','جلوگیری از ارسال شماره'),('mention_filter_enabled','جلوگیری از منشن'),('warning_enabled','ثبت اخطار و سکوت موقت'),('goodbye_enabled','پیام خداحافظی'),('points_enabled','امتیازدهی اعضا'),('lock_enabled','قفل زمان‌بندی‌شده')] %}
+{% for key,label in [('flood_enabled','ضد فلود'),('number_filter_enabled','جلوگیری از ارسال شماره'),('mention_filter_enabled','جلوگیری از منشن'),('warning_enabled','ثبت اخطار و سکوت موقت'),('points_enabled','امتیازدهی اعضا'),('lock_enabled','قفل زمان‌بندی‌شده')] %}
 <div class="featureline"><label>{{label}}</label><select name="{{key}}"><option value="0" {{'selected' if not chat[key] else ''}}>خاموش</option><option value="1" {{'selected' if chat[key] else ''}}>روشن</option></select></div>{% endfor %}
-<label>ساعت شروع قفل</label><input name="lock_start" type="time" value="{{chat.lock_start or '23:00'}}"><label>ساعت پایان قفل</label><input name="lock_end" type="time" value="{{chat.lock_end or '07:00'}}"><label>متن خداحافظی (از {name} برای نام استفاده کن)</label><textarea name="goodbye_text" rows="2">{{chat.goodbye_text or '{name} از گروه خارج شد.'}}</textarea><button class="btn primary">ذخیره تنظیمات</button></form><a class="btn ghost" href="/groups/{{chat.id}}/stats">مشاهده آمار گروه</a></div>{% endif %}
+<label>ساعت شروع قفل</label><input name="lock_start" type="time" value="{{chat.lock_start or '23:00'}}"><label>ساعت پایان قفل</label><input name="lock_end" type="time" value="{{chat.lock_end or '07:00'}}"><button class="btn primary">ذخیره تنظیمات</button></form><a class="btn ghost" href="/groups/{{chat.id}}/stats">مشاهده آمار گروه</a></div>{% endif %}
 {% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">MANUAL MODERATION</div><h2>اخطار و سکوت دستی اعضا</h2><p>شناسه کاربری عضو را وارد کن. سکوت با حذف پیام‌های ارسالی تا پایان زمان تعیین‌شده اجرا می‌شود.</p><form method="post" action="/groups/{{chat.id}}/moderate"><label>شناسه کاربری عضو</label><input name="target_id" required maxlength="150" placeholder="شناسه کاربری روبیکا"><label>نام نمایشی (اختیاری)</label><input name="display_name" maxlength="100" placeholder="نام عضو"><label>مدت سکوت به دقیقه</label><input name="duration_minutes" type="number" min="1" max="43200" value="10"><div class="featureline"><button class="btn primary" name="action" value="warn">ثبت یک اخطار</button><button class="btn danger" name="action" value="mute">اعمال سکوت موقت</button><button class="btn ghost" name="action" value="unmute">رفع سکوت</button></div></form><small>مدت مجاز: ۱ دقیقه تا ۳۰ روز.</small></div>{% endif %}{% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">DANGER ZONE</div><h2>حذف گروه</h2><p>گروه و تنظیماتش از پنل حذف می‌شود و ربات دیگر در آن فعالیتی نمی‌کند. ربات عضو گروه می‌ماند؛ برای فعال‌سازی دوباره، آن را از گروه حذف و دوباره اضافه کنید.</p><form method="post" action="/groups/{{chat.id}}/remove" onsubmit="return confirm('گروه حذف شود؟')"><button class="btn danger">حذف گروه</button></form></div>{% endif %}
 {% if chat.chat_type|lower=='group' %}<div class="panel"><div class="eyebrow">GROUP OWNER</div><h2>اطلاعات مالک گروه</h2><p>روبیکا شناسه سازنده گروه را در پاسخ استاندارد getChat تضمین نمی‌کند؛ برای اینکه فرمان «مالک» دقیق جواب بدهد، اطلاعات مالک را یک‌بار اینجا ثبت کن.</p><form method="post"><label>نام مالک</label><input name="owner_name" value="{{chat.owner_name or ''}}" placeholder="نام نمایشی مالک"><label>شناسه کاربری (اختیاری)</label><input name="owner_id" value="{{chat.owner_id or ''}}" placeholder="شناسه عددی/متنی"><label>آیدی روبیکا (بدون @)</label><input name="owner_username" value="{{chat.owner_username or ''}}" placeholder="username"><label>آیدی ادمین‌ها (هر خط یکی؛ همان آیدی که دستور «آمارم» نشان می‌دهد)</label><textarea name="admin_ids" rows="4">{{chat.admin_ids or ''}}</textarea><button class="btn primary">ذخیره اطلاعات مالک</button></form></div>{% endif %}
 {% endblock %}"""
