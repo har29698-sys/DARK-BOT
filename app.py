@@ -770,6 +770,8 @@ def process_message(bot_id, token, update, msg, chat_id):
             display_name = display_name or str(author.get("name") or msg.get("sender_name") or msg.get("author_name") or uid)
             username = str(author.get("username") or author.get("user_name") or "").strip().lstrip("@")
             with db() as con:
+                is_first_message = con.execute("SELECT 1 FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",
+                                               (bot_id, chat_id, uid)).fetchone() is None
                 con.execute("""INSERT INTO member_stats(bot_id,chat_id,user_id,display_name,username,message_count,points,last_message_at,burst_count)
  VALUES(?,?,?,?,?,1,(SELECT points_enabled FROM groups WHERE bot_id=? AND chat_id=?),?,1)
  ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET
@@ -778,6 +780,28 @@ def process_message(bot_id, token, update, msg, chat_id):
  message_count=message_count+1,points=points+excluded.points,
  burst_count=CASE WHEN ?-last_message_at<=5 THEN burst_count+1 ELSE 1 END,last_message_at=?""",
                             (bot_id,chat_id,uid,display_name,username,bot_id,chat_id,now,now,now))
+            # Welcome a sender on their first recorded message, after the transaction closed.
+            if is_first_message:
+                try:
+                    with db() as con:
+                        wrow = con.execute("SELECT welcome_enabled,welcome_text FROM groups WHERE bot_id=? AND chat_id=?",
+                                           (bot_id, chat_id)).fetchone()
+                    if wrow and wrow["welcome_enabled"]:
+                        template = wrow["welcome_text"] or "سلام {name}، به گروه خوش اومدی 🌹"
+                        handle = member_username(bot_id, token, chat_id, uid)
+                        if handle in (uid, "بدون نام کاربری"):
+                            handle = "دوست جدید"
+                        greeting = template.replace("{name}", handle).replace("{username}", handle)
+                        result = api(token, "sendMessage", {"chat_id": chat_id, "text": greeting,
+                                                            "reply_to_message_id": str(message_id or "")}, timeout=15)
+                        if not api_ok(result):
+                            set_group_error(bot_id, chat_id, result.get("description") or result.get("message") or str(result))
+                except Exception as exc:
+                    log.exception("First-message welcome failed bot=%s chat=%s", bot_id, chat_id)
+                    try:
+                        set_group_error(bot_id, chat_id, exc)
+                    except Exception:
+                        log.exception("Could not record group error")
     # Reply-based moderation commands, restricted to verified group admins.
     if category == "group":
         command_text = str(text).strip()
@@ -805,28 +829,6 @@ def process_message(bot_id, token, update, msg, chat_id):
                 target_name = target_name or cached["display_name"]
         target_name = target_name or str(target_id or "")
         command = " ".join(command_text.replace("ي", "ی").replace("ك", "ک").replace("آمار‌", "آمار").split())
-        if command in ("پین", "سنجاق"):
-            caller = str(msg.get("sender_id") or msg.get("user_id") or msg.get("author_id") or "")
-            if not is_group_admin(bot_id, token, chat_id, caller):
-                answer_text = "این دستور فقط برای ادمین‌ها و مالک گروه فعاله."
-            elif not reply_message_id:
-                answer_text = "روی پیام مورد نظر ریپلای کن و بنویس «پین»."
-            else:
-                try:
-                    result = api(token, "pinChatMessage", {"chat_id": chat_id, "message_id": str(reply_message_id)})
-                    if api_ok(result):
-                        answer_text = "📌 پیام سنجاق شد."
-                    elif result.get("dev_message") == "Invalid Method":
-                        log.warning("pinChatMessage not available for bots: %s", result)
-                        answer_text = "روبیکا فعلاً امکان سنجاق کردن پیام را به ربات‌ها نمی‌دهد."
-                    else:
-                        log.warning("pinChatMessage failed: %s", result)
-                        answer_text = "سنجاق نشد. دسترسی ادمین ربات را بررسی کن."
-                except Exception as exc:
-                    log.warning("pinChatMessage error: %s", exc)
-                    answer_text = "سنجاق نشد. دسترسی ادمین ربات را بررسی کن."
-            api(token, "sendMessage", {"chat_id": chat_id, "text": answer_text, "reply_to_message_id": str(message_id or "")})
-            return
         delete_match = re.fullmatch(r"حذف\s+([0-9۰-۹٠-٩]+)", command)
         if delete_match:
             caller = msg.get("sender_id") or msg.get("user_id") or msg.get("author_id")
