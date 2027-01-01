@@ -177,10 +177,21 @@ def parse_update(item):
     if not isinstance(item, dict):
         return None, None, None
     update = item.get("update") if isinstance(item.get("update"), dict) else item
-    msg = update.get("new_message") or update.get("updated_message") or item.get("new_message")
-    if not isinstance(msg, dict):
-        return update, None, str(update.get("chat_id") or item.get("chat_id") or "")
-    return update, msg, str(update.get("chat_id") or item.get("chat_id") or msg.get("chat_id") or "")
+    # Rubika wrappers/libraries may expose the event-bearing message under
+    # different keys. Preserve it so JoinedGroupByLink / AddedGroupMembers
+    # service events reach the welcome handler instead of being ignored.
+    msg = None
+    for source in (update, item):
+        for key in ("new_message", "updated_message", "message"):
+            candidate = source.get(key)
+            if isinstance(candidate, dict):
+                msg = candidate
+                break
+        if msg:
+            break
+    chat_id = (update.get("chat_id") or item.get("chat_id")
+               or (msg.get("chat_id") if isinstance(msg, dict) else "") or "")
+    return update, msg, str(chat_id)
 
 # Used only when getChat and the update do not tell us the chat type.
 ID_PREFIXES = {"g0": "Group", "b0": "User", "c0": "Channel"}
