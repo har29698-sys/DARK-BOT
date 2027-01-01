@@ -332,6 +332,25 @@ def member_username(bot_id, token, chat_id, user_id):
  WHERE bot_id=? AND chat_id=? AND user_id=?""", (username, name, bot_id, chat_id, user_id))
     # Requirement: always show @username when available; otherwise show the user's Rubika ID.
     return "@" + username if username else str(user_id)
+def mention_metadata(text, mentions):
+    # Rubika counts offsets in UTF-16 units, so emoji take two.
+    size = lambda value: len(value.encode("utf-16-le")) // 2
+    parts, position = [], 0
+    for label, user_id in mentions:
+        index = text.index(label, position)
+        parts.append({"type": "MentionText", "from_index": size(text[:index]),
+                      "length": size(label), "mention_text_user_id": user_id})
+        position = index + len(label)
+    return {"meta_data_parts": parts} if parts else None
+def member_label(bot_id, token, chat_id, user_id):
+    label = member_username(bot_id, token, chat_id, user_id)
+    if label != user_id:
+        return label
+    with db() as con:
+        row = con.execute("SELECT display_name FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",
+                          (bot_id, chat_id, user_id)).fetchone()
+    name = str(row["display_name"] or "") if row else ""
+    return name if name and name != user_id else "مشاهده کاربر"
 def stats_reply(bot_id, token, chat_id, command, sender, target):
     if command == "آمار گروه":
         if not is_group_admin(bot_id, token, chat_id, sender):
@@ -342,34 +361,24 @@ def stats_reply(bot_id, token, chat_id, command, sender, target):
             top = con.execute("""SELECT user_id,message_count FROM member_stats WHERE bot_id=? AND chat_id=?
  AND message_count>0 ORDER BY message_count DESC LIMIT 10""", (bot_id, chat_id)).fetchall()
         lines = ["📊 آمار گروه", "تعداد کل پیام‌ها: " + str(total), "", "فعال‌ترین اعضا:"]
-        link_parts = []
+        mentions = []
         for i, row in enumerate(top, 1):
-            user_id = str(row["user_id"])
-            profile = member_username(bot_id, token, chat_id, user_id)
-            username = profile.lstrip("@") if profile.startswith("@") else ""
-            line = f"{i}. {user_id} — {row['message_count']} پیام"
-            start = sum(len(x) + 1 for x in lines) + len(line.split(" — ", 1)[0].split(". ", 1)[0]) + 2
-            if username:
-                link_parts.append({
-                    "type": "Link",
-                    "from_index": start,
-                    "length": len(user_id),
-                    "link_url": "https://rubika.ir/" + username
-                })
-            lines.append(line)
+            label = member_label(bot_id, token, chat_id, str(row["user_id"]))
+            mentions.append((label, str(row["user_id"])))
+            lines.append(f"{i}. {label} — {row['message_count']} پیام")
         text = "\n".join(lines)
-        metadata = {"meta_data_parts": link_parts} if link_parts else None
-        return (text, metadata)
+        return (text, mention_metadata(text, mentions))
     user_id = sender if command == "آمارم" else target
     if not user_id:
         return "برای «آمارش» روی پیام عضو ریپلای کن." if command == "آمارش" else "شناسه شما دریافت نشد."
-    username = member_username(bot_id, token, chat_id, user_id)
+    username = member_label(bot_id, token, chat_id, user_id)
     with db() as con:
         row = con.execute("SELECT message_count FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",
                           (bot_id, chat_id, user_id)).fetchone()
     role = "ادمین" if is_group_admin(bot_id, token, chat_id, user_id) else "عضو عادی"
-    return (f"📊 آمار کاربر\nنام کاربری: {username}\nآیدی روبیکا: {user_id}\n"
+    text = (f"📊 آمار کاربر\nنام کاربری: {username}\nآیدی روبیکا: {user_id}\n"
             f"تعداد پیام‌ها: {row['message_count'] if row else 0}\nمقام: {role}")
+    return (text, mention_metadata(text, [(username, user_id)]))
 def process_message(bot_id, token, update, msg, chat_id):
     if not chat_id:
         return
@@ -564,6 +573,25 @@ def process_message(bot_id, token, update, msg, chat_id):
                 target_name = target_name or cached["display_name"]
         target_name = target_name or str(target_id or "")
         command = " ".join(command_text.replace("ي", "ی").replace("ك", "ک").replace("آمار‌", "آمار").split())
+        if command in ("پین", "سنجاق"):
+            caller = str(msg.get("sender_id") or msg.get("user_id") or msg.get("author_id") or "")
+            if not is_group_admin(bot_id, token, chat_id, caller):
+                answer_text = "این دستور فقط برای ادمین‌ها و مالک گروه فعاله."
+            elif not reply_message_id:
+                answer_text = "روی پیام مورد نظر ریپلای کن و بنویس «پین»."
+            else:
+                try:
+                    result = api(token, "pinChatMessage", {"chat_id": chat_id, "message_id": str(reply_message_id)})
+                    if api_ok(result):
+                        answer_text = "📌 پیام سنجاق شد."
+                    else:
+                        log.warning("pinChatMessage failed: %s", result)
+                        answer_text = "سنجاق نشد. دسترسی ادمین ربات را بررسی کن."
+                except Exception as exc:
+                    log.warning("pinChatMessage error: %s", exc)
+                    answer_text = "سنجاق نشد. دسترسی ادمین ربات را بررسی کن."
+            api(token, "sendMessage", {"chat_id": chat_id, "text": answer_text, "reply_to_message_id": str(message_id or "")})
+            return
         delete_match = re.fullmatch(r"حذف\s+([0-9۰-۹٠-٩]+)", command)
         if delete_match:
             caller = msg.get("sender_id") or msg.get("user_id") or msg.get("author_id")
@@ -833,7 +861,7 @@ def process_message(bot_id, token, update, msg, chat_id):
     with db() as con:
         group = con.execute(
             """SELECT antilink_enabled,auto_reply_enabled,ai_enabled,flood_enabled,
-                      mention_filter_enabled,warning_enabled,warning_limit,points_enabled,lock_enabled,
+                      number_filter_enabled,mention_filter_enabled,warning_enabled,warning_limit,points_enabled,lock_enabled,
                       lock_start,lock_end,deleted_count FROM groups WHERE bot_id=? AND chat_id=?""",
             (bot_id, chat_id)).fetchone()
     if not group:
