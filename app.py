@@ -533,45 +533,60 @@ def process_welcome_message_event(bot_id, token, update, msg, chat_id):
 
 
 def get_group_member_count(token, chat_id):
-    """Read the group member list using the bot's ViewMembers permission."""
-    last_error = None
-    methods = (
-        ("getChatMembers", {"chat_id": str(chat_id)}),
-        ("getGroupAllMembers", {"group_guid": str(chat_id), "start_id": ""})
-    )
-    for method, payload in methods:
-        try:
-            result = api(token, method, payload, timeout=15)
-            if not api_ok(result):
-                last_error = result.get("description") or result.get("message") or result.get("status_det") or str(result)
-                continue
-            root = result.get("data") if isinstance(result.get("data"), (dict, list)) else result
-            queue, seen = [root], set()
-            while queue:
-                obj = queue.pop(0)
-                if isinstance(obj, dict):
-                    if id(obj) in seen:
-                        continue
-                    seen.add(id(obj))
-                    for key in ("total_count", "members_count", "member_count", "count"):
-                        value = obj.get(key)
-                        if isinstance(value, (int, float)) or (isinstance(value, str) and value.isdigit()):
-                            return int(value)
-                    for key in ("members", "chat_members", "in_chat_members", "member_list", "users"):
-                        value = obj.get(key)
-                        if isinstance(value, list):
-                            return len(value)
-                    queue.extend(v for v in obj.values() if isinstance(v, (dict, list)))
-                elif isinstance(obj, list):
-                    if obj and all(isinstance(x, dict) for x in obj):
-                        return len(obj)
-                    queue.extend(x for x in obj if isinstance(x, (dict, list)))
-            if isinstance(root, list):
-                return len(root)
-        except Exception as exc:
-            last_error = str(exc)
-    raise RuntimeError("دریافت فهرست اعضای گروه ناموفق بود؛ دسترسی ViewMembers ربات را بررسی کنید. " + str(last_error or ""))
-
+    """Read all available member pages using the bot's ViewMembers permission."""
+    start_id = ""
+    seen_cursors = set()
+    total = 0
+    for _ in range(100):
+        payload = {"chat_id": str(chat_id)}
+        if start_id:
+            payload["start_id"] = start_id
+        result = api(token, "getChatMembers", payload, timeout=15)
+        if not api_ok(result):
+            detail = result.get("description") or result.get("message") or result.get("status_det") or str(result)
+            raise RuntimeError("دریافت فهرست اعضا ناموفق بود؛ دسترسی ViewMembers را بررسی کنید. " + str(detail))
+        root = result.get("data") if isinstance(result.get("data"), (dict, list)) else result
+        queue, seen_objects = [root], set()
+        member_list = None
+        next_cursor = ""
+        explicit_total = None
+        while queue:
+            obj = queue.pop(0)
+            if isinstance(obj, dict):
+                if id(obj) in seen_objects:
+                    continue
+                seen_objects.add(id(obj))
+                for key in ("total_count", "members_count", "member_count"):
+                    value = obj.get(key)
+                    if isinstance(value, (int, float)) or (isinstance(value, str) and value.isdigit()):
+                        explicit_total = int(value)
+                        break
+                next_cursor = (next_cursor or obj.get("next_start_id") or obj.get("next_offset_id")
+                               or obj.get("next_id") or "")
+                for key in ("members", "chat_members", "in_chat_members", "member_list", "users"):
+                    value = obj.get(key)
+                    if isinstance(value, list):
+                        member_list = value
+                        break
+                if member_list is not None:
+                    break
+                queue.extend(v for v in obj.values() if isinstance(v, (dict, list)))
+            elif isinstance(obj, list):
+                if obj and all(isinstance(x, dict) for x in obj):
+                    member_list = obj
+                    break
+                queue.extend(x for x in obj if isinstance(x, (dict, list)))
+        if explicit_total is not None:
+            return explicit_total
+        if member_list is None:
+            raise RuntimeError("ساختار فهرست اعضای دریافتی از روبیکا قابل تشخیص نیست.")
+        total += len(member_list)
+        next_cursor = str(next_cursor or "")
+        if not next_cursor or next_cursor == start_id or next_cursor in seen_cursors:
+            return total
+        seen_cursors.add(next_cursor)
+        start_id = next_cursor
+    return total
 
 def check_group_member_growth(bot_id, token, chat_id):
     """Compare persisted member count and greet once when the count grows."""
