@@ -925,7 +925,7 @@ def process_message(bot_id, token, update, msg, chat_id):
                         stat=con.execute("SELECT warnings FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",(bot_id,chat_id,sender)).fetchone()
                         count=int(stat["warnings"] if stat else 1)
                     limit=max(1,int(group["warning_limit"] or 3))
-                    notice=f"⚠️ {display_name}، پیام شما به دلیل {reason} حذف شد.\nتعداد اخطار: {count} از {limit}"
+                    notice=f"⚠️ پیام شما به دلیل {reason} حذف شد.\nتعداد اخطار: {count} از {limit}"
                     if count >= limit:
                         try:
                             kicked=api(token,"banChatMember",{"chat_id":chat_id,"user_id":sender},timeout=15)
