@@ -317,14 +317,17 @@ def stats_reply(bot_id, token, chat_id, command, sender, target):
         with db() as con:
             total = con.execute("SELECT COALESCE(SUM(message_count),0) FROM member_stats WHERE bot_id=? AND chat_id=?",
                                 (bot_id, chat_id)).fetchone()[0]
-            top = con.execute("""SELECT user_id,message_count FROM member_stats WHERE bot_id=? AND chat_id=?
+            total_warnings = con.execute("SELECT COALESCE(SUM(warnings),0) FROM member_stats WHERE bot_id=? AND chat_id=?",
+                                         (bot_id, chat_id)).fetchone()[0]
+            top = con.execute("""SELECT user_id,message_count,warnings FROM member_stats WHERE bot_id=? AND chat_id=?
  AND message_count>0 ORDER BY message_count DESC LIMIT 10""", (bot_id, chat_id)).fetchall()
-        lines = ["📊 آمار گروه", "تعداد کل پیام‌ها: " + str(total), "", "فعال‌ترین اعضا:"]
+        lines = ["📊 آمار گروه", "تعداد کل پیام‌ها: " + str(total),
+                 "مجموع اخطارهای ثبت‌شده: " + str(total_warnings), "", "فعال‌ترین اعضا:"]
         mentions = []
         for i, row in enumerate(top, 1):
             label = member_label(bot_id, token, chat_id, str(row["user_id"]))
             mentions.append((label, str(row["user_id"])))
-            lines.append(f"{i}. {label} — {row['message_count']} پیام")
+            lines.append(f"{i}. {label} — {row['message_count']} پیام | {row['warnings']} اخطار")
         text = "\n".join(lines)
         return (text, mention_metadata(text, mentions))
     user_id = sender if command == "آمارم" else target
@@ -332,11 +335,11 @@ def stats_reply(bot_id, token, chat_id, command, sender, target):
         return "برای «آمارش» روی پیام عضو ریپلای کن." if command == "آمارش" else "شناسه شما دریافت نشد."
     username = member_label(bot_id, token, chat_id, user_id)
     with db() as con:
-        row = con.execute("SELECT message_count FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",
+        row = con.execute("SELECT message_count,warnings FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",
                           (bot_id, chat_id, user_id)).fetchone()
     role = "ادمین" if is_group_admin(bot_id, token, chat_id, user_id) else "عضو عادی"
     text = (f"📊 آمار کاربر\nنام کاربری: {username}\nآیدی روبیکا: {user_id}\n"
-            f"تعداد پیام‌ها: {row['message_count'] if row else 0}\nمقام: {role}")
+            f"تعداد پیام‌ها: {row['message_count'] if row else 0}\nتعداد اخطارها: {row['warnings'] if row else 0}\nمقام: {role}")
     return (text, mention_metadata(text, [(username, user_id)]))
 def process_message(bot_id, token, update, msg, chat_id):
     if not chat_id:
