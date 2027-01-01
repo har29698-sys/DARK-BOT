@@ -1676,7 +1676,7 @@ def toggle_group(group_id):
 @login_required
 def toggle_group_welcome(group_id):
     with db() as con:
-        group = con.execute("""SELECT g.*,b.enabled AS bot_enabled FROM groups g
+        group = con.execute("""SELECT g.*,b.enabled AS bot_enabled,b.token AS bot_token FROM groups g
             JOIN bots b ON b.id=g.bot_id
             WHERE g.id=? AND b.user_id=? AND LOWER(g.chat_type)='group'""",
             (group_id, session["user_id"])).fetchone()
@@ -1689,7 +1689,7 @@ def toggle_group_welcome(group_id):
         baseline = None
         if enabled:
             try:
-                baseline = get_group_member_count(group["token"], group["chat_id"])
+                baseline = get_group_member_count(group["bot_token"], group["chat_id"])
             except Exception as exc:
                 log.warning("Could not establish welcome baseline for group %s: %s", group["chat_id"], exc)
         con.execute("UPDATE groups SET welcome_enabled=?,member_count=COALESCE(?,member_count),members_checked_at=?,last_error=NULL WHERE id=?",
