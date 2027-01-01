@@ -940,10 +940,9 @@ def process_message(bot_id, token, update, msg, chat_id):
                             set_group_error(bot_id,chat_id,exc)
                     else:
                         notice += "\nلطفاً قوانین گروه را رعایت کنید."
-                    # Make the warned member clickable, using the same Rubika mention
-                    # metadata used by the group statistics command.
-                    profile_label = display_name or "مشاهده کاربر"
-                    notice += f"\n👤 مشاهده کاربر: {profile_label}"
+                    # Keep the warning profile action consistent with group statistics.
+                    profile_label = "مشاهده کاربر"
+                    notice += f"\n👤 {profile_label}\nآیدی عددی روبیکا: {sender}"
                     warning_payload = {"chat_id":chat_id,"text":notice}
                     warning_payload["metadata"] = mention_metadata(notice, [(profile_label, sender)])
                     api(token,"sendMessage",warning_payload)
