@@ -582,7 +582,7 @@ def process_message(bot_id, token, update, msg, chat_id):
         return
 
     # Text-to-video: "فیلم : توضیح صحنه" works in groups and private chats.
-    video_match = re.fullmatch(r"فیلم\\s*[:：]\\s*(.+)", str(text).strip(), flags=re.DOTALL)
+    video_match = re.fullmatch(r"فیلم\s*[:：]\s*(.+)", str(text).strip(), flags=re.DOTALL)
     if video_match:
         video_prompt = video_match.group(1).strip()
         if not video_prompt:
