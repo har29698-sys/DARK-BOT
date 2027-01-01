@@ -529,7 +529,7 @@ def process_message(bot_id, token, update, msg, chat_id):
                     for part in item.get("content", []):
                         if part.get("type") == "output_text" and part.get("text"):
                             answer_parts.append(part["text"])
-            answer = "\\n".join(answer_parts).strip()
+            answer = "\n".join(answer_parts).strip()
             if not answer:
                 raise RuntimeError("پاسخ متنی از هوش مصنوعی دریافت نشد.")
             with db() as con:
