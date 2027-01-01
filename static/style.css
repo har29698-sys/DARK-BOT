@@ -151,3 +151,33 @@ input:focus,textarea:focus,select:focus{border-color:#398bff;box-shadow:0 0 0 3p
 input:focus,textarea:focus,select:focus{border-color:#398bff;box-shadow:0 0 0 3px #398bff22}
 .switcher:checked,button.switcher.on{background:#398bff}
 .progress i{background:linear-gradient(90deg,#2874ed,#35c5ff)}
+
+
+/* Complete blue theme polish — CSS only, no layout or behavior changes */
+:root{--accent:#348cff;--bg:#091326;--surface:#101f39;--raise:#192e50;--line:#294a78;--text:#f0f6ff;--muted:#9fb5d6;--ok:#36d9b4;--warn:#ffd078}
+body{background:radial-gradient(ellipse at 8% 4%,rgba(38,125,255,.22),transparent 36%),radial-gradient(ellipse at 94% 24%,rgba(0,190,255,.13),transparent 32%),linear-gradient(155deg,#081225 0%,#0c1930 55%,#091326 100%);background-attachment:fixed}
+.brand b,.mainnav a.active,.profilehero .count,.back,.switch a{color:#69b3ff}
+.mark{background:linear-gradient(135deg,#2368e8,#27c2f5);box-shadow:0 0 24px #258cff66}
+.hero{background:linear-gradient(120deg,#1455bd 0%,#147fd0 55%,#21b5e8 100%);box-shadow:0 14px 34px #087bdf40}
+.primary,.btn.primary{background:linear-gradient(115deg,#286fe8,#1ca9e8);color:#fff;box-shadow:0 6px 20px #258cff35}
+.panel,.card,.profilehero,details.box{border:1px solid #2a4c7a99;box-shadow:0 14px 38px #020a1b66}
+.mainnav{background:rgba(10,23,44,.93);backdrop-filter:blur(18px);border-top-color:#294a78}
+.mainnav a.active{background:linear-gradient(135deg,#163d70,#155b87)}
+.chaticon,.botmark{color:#75baff;background:linear-gradient(145deg,#19365d,#142744)}
+input:focus,textarea:focus,select:focus{border-color:#348cff;box-shadow:0 0 0 3px #348cff24}
+.alert.error{background:#152f55;color:#d0e6ff;border:1px solid #2b5f9d}
+.danger,.stop,.delete{background:#244a79;color:#e0efff}
+.pill.off{background:#203a5e;color:#b8d2f2}
+.switcher:checked,button.switcher.on{background:#348cff}
+.progress i{background:linear-gradient(90deg,#286fe8,#29c4f3)}
+.auth{background:linear-gradient(145deg,#142746,#0e1b32);border:1px solid #2b4e7e;box-shadow:0 20px 55px #020a1b88}
+button,.btn,.ghost,.mainnav a,.tabs a,.chaticon,.botmark{transition:transform .22s ease,box-shadow .22s ease,background .22s ease,border-color .22s ease}
+button:hover,.btn:hover,.ghost:hover{transform:translateY(-2px);box-shadow:0 8px 24px #258cff40}
+@media(prefers-reduced-motion:no-preference){
+.panel,.card,.profilehero,details.box{animation:bluePanelIn .42s ease both}
+.panel:hover,.card:hover,details.box:hover{border-color:#438fe8;box-shadow:0 16px 42px #087bdf30}
+.mark:after,.hero:after{content:"";position:absolute;inset:-60% auto -60% -45%;width:34%;transform:rotate(25deg);background:linear-gradient(90deg,transparent,#ffffff2b,transparent);animation:blueSweep 8s ease-in-out infinite;pointer-events:none}
+@keyframes blueSweep{0%,68%{left:-45%}100%{left:130%}}
+@keyframes bluePanelIn{from{opacity:.8;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+}
+::selection{background:#348cff66;color:#fff}
