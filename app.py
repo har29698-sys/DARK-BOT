@@ -397,7 +397,9 @@ def stats_reply(bot_id, token, chat_id, command, sender, target):
             mentions.append((label, str(row["user_id"])))
             lines.append(f"{i}. {label} — {row['message_count']} پیام | {row['warnings']} اخطار")
         text = "\n".join(lines)
-        return (text, mention_metadata(text, mentions))    user_id = sender if command == "آمارم" else target    if not user_id:
+        return (text, mention_metadata(text, mentions))
+    user_id = sender if command == "آمارم" else target
+    if not user_id:
         return "برای «آمارش» روی پیام عضو ریپلای کن." if command == "آمارش" else "شناسه شما دریافت نشد."
     username = member_label(bot_id, token, chat_id, user_id)
     with db() as con:
@@ -531,18 +533,20 @@ def process_welcome_message_event(bot_id, token, update, msg, chat_id):
 
 
 def get_group_member_count(token, chat_id):
-    """Read the member list using the bot's ViewMembers permission."""
+    """Read the group member list using the bot's ViewMembers permission."""
     last_error = None
-    for method in ("getChatMembers", "getGroupAllMembers"):
+    methods = (
+        ("getChatMembers", {"chat_id": str(chat_id)}),
+        ("getGroupAllMembers", {"group_guid": str(chat_id), "start_id": ""})
+    )
+    for method, payload in methods:
         try:
-            result = api(token, method, {"chat_id": str(chat_id)}, timeout=15)
+            result = api(token, method, payload, timeout=15)
             if not api_ok(result):
                 last_error = result.get("description") or result.get("message") or result.get("status_det") or str(result)
                 continue
-            root = result.get("data") if isinstance(result.get("data"), dict) else result
-            # Prefer an explicit total supplied by the API.
-            queue = [root]
-            seen = set()
+            root = result.get("data") if isinstance(result.get("data"), (dict, list)) else result
+            queue, seen = [root], set()
             while queue:
                 obj = queue.pop(0)
                 if isinstance(obj, dict):
@@ -553,11 +557,12 @@ def get_group_member_count(token, chat_id):
                         value = obj.get(key)
                         if isinstance(value, (int, float)) or (isinstance(value, str) and value.isdigit()):
                             return int(value)
-                    for value in obj.values():
-                        if isinstance(value, (dict, list)):
-                            queue.append(value)
+                    for key in ("members", "chat_members", "in_chat_members", "member_list", "users"):
+                        value = obj.get(key)
+                        if isinstance(value, list):
+                            return len(value)
+                    queue.extend(v for v in obj.values() if isinstance(v, (dict, list)))
                 elif isinstance(obj, list):
-                    # A direct member array is a valid count if no total field exists.
                     if obj and all(isinstance(x, dict) for x in obj):
                         return len(obj)
                     queue.extend(x for x in obj if isinstance(x, (dict, list)))
@@ -584,7 +589,6 @@ def check_group_member_growth(bot_id, token, chat_id):
                 "UPDATE groups SET member_count=?,members_checked_at=? WHERE bot_id=? AND chat_id=?",
                 (current_count, time.time(), bot_id, str(chat_id))
             )
-        # First successful read establishes a baseline; it must not greet all existing members.
         if (previous is not None and current_count > int(previous) and row["welcome_enabled"]
                 and time.time() - float(row["last_welcome_at"] or 0) > 90):
             added = current_count - int(previous)
@@ -600,7 +604,8 @@ def check_group_member_growth(bot_id, token, chat_id):
                 log.warning("Member-growth welcome rejected bot=%s chat=%s: %s", bot_id, chat_id, detail)
             else:
                 with db() as con:
-                    con.execute("UPDATE groups SET last_welcome_at=? WHERE bot_id=? AND chat_id=?", (time.time(), bot_id, str(chat_id)))
+                    con.execute("UPDATE groups SET last_welcome_at=? WHERE bot_id=? AND chat_id=?",
+                                (time.time(), bot_id, str(chat_id)))
                 log.info("Member-growth welcome sent bot=%s chat=%s added=%s", bot_id, chat_id, added)
     except Exception as exc:
         set_group_error(bot_id, chat_id, exc)
@@ -801,7 +806,8 @@ def process_message(bot_id, token, update, msg, chat_id):
             if voice_path:
                 try: os.remove(voice_path)
                 except OSError: pass
-        return    if category == "group" and message_id:
+        return
+    if category == "group" and message_id:
         try:
             with db() as con:
                 con.execute("""INSERT OR IGNORE INTO message_history(bot_id,chat_id,message_id,created_at)
@@ -874,7 +880,8 @@ def process_message(bot_id, token, update, msg, chat_id):
                             or msg.get("reply_to_id") or reply_obj.get("message_id"))
         if not target_id and reply_message_id:
             with db() as con:
-                cached = con.execute("""SELECT user_id,display_name FROM message_authors                    WHERE bot_id=? AND chat_id=? AND message_id=?""",
+                cached = con.execute("""SELECT user_id,display_name FROM message_authors
+                    WHERE bot_id=? AND chat_id=? AND message_id=?""",
                     (bot_id,chat_id,str(reply_message_id))).fetchone()
             if cached:
                 target_id = cached["user_id"]
@@ -1200,7 +1207,8 @@ def process_message(bot_id, token, update, msg, chat_id):
                     with db() as con:
                         con.execute("""INSERT INTO member_stats(bot_id,chat_id,user_id,display_name,warnings)
                             VALUES(?,?,?,?,1) ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET
-                            warnings=warnings+1,display_name=excluded.display_name""",(bot_id,chat_id,sender,display_name))                        stat=con.execute("SELECT warnings FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",(bot_id,chat_id,sender)).fetchone()
+                            warnings=warnings+1,display_name=excluded.display_name""",(bot_id,chat_id,sender,display_name))
+                        stat=con.execute("SELECT warnings FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",(bot_id,chat_id,sender)).fetchone()
                         count=int(stat["warnings"] if stat else 1)
                     limit=max(1,int(group["warning_limit"] or 3))
                     notice=f"⚠️ پیام شما به دلیل {reason} حذف شد.\nتعداد اخطار: {count} از {limit}"
@@ -1272,7 +1280,8 @@ def process_message(bot_id, token, update, msg, chat_id):
     download_match = re.match(r"^(?:دانلود|جستجو|پیدا کن)\s*[:：]?\s*(.+)$", str(text or "").strip(), flags=re.DOTALL | re.IGNORECASE)
     if download_match:
         query = download_match.group(1).strip()
-        try:            from dark_search import search_web
+        try:
+            from dark_search import search_web
             results = search_web(query, limit=5)
             if results:
                 lines = ["🔎 نتایج جست‌وجو برای: " + query, ""]
@@ -1599,7 +1608,8 @@ def delete_keyword(bot_id,keyword_id):
 
 @app.route("/bots/<int:bot_id>/toggle", methods=["POST"])
 @login_required
-def toggle_bot(bot_id):    with db() as con:
+def toggle_bot(bot_id):
+    with db() as con:
         bot = con.execute("SELECT * FROM bots WHERE id=? AND user_id=?",
                           (bot_id, session["user_id"])).fetchone()
         if not bot:
@@ -1685,7 +1695,8 @@ def toggle_group_auto_reply(group_id):
             return "گروه پیدا نشد.", 404
         if not group["bot_enabled"]:
             flash("ابتدا خود ربات را روشن کن.", "error")
-            return redirect(url_for("dashboard"))        enabled = not bool(group["auto_reply_enabled"])
+            return redirect(url_for("dashboard"))
+        enabled = not bool(group["auto_reply_enabled"])
         con.execute("UPDATE groups SET auto_reply_enabled=?,last_error=NULL WHERE id=?",
                     (int(enabled), group_id))
     flash("پاسخ‌گویی خودکار گروه فعال شد." if enabled else "پاسخ‌گویی خودکار گروه خاموش شد.", "success")
@@ -1999,3 +2010,29 @@ def messages_page():
     chats=[c for c in chats if (str(c["chat_type"]).lower()=="group") == (kind=="group")]
     page="""{% extends 'base.html' %}{% block content %}
 <div class="pagehead"><div><div class="eyebrow">MESSAGE CENTER</div><h1>ارسال <em>پیام</em></h1><p>مخاطب را انتخاب کن و پیام را از طرف ربات بفرست.</p></div><a class="btn ghost" href="/dashboard">داشبورد</a></div>
+<div class="tabs"><a class="{{'active' if kind=='group' else ''}}" href="/messages?type=group">گروه‌ها</a><a class="{{'active' if kind=='private' else ''}}" href="/messages?type=private">پیوی‌ها</a></div>
+<div class="panel">{% for c in chats %}<a class="chatrow" href="/chats/{{c.id}}/view"><span class="chaticon">✉</span><span class="grow"><b>{{c.title}}</b><small>{{c.bot_name}} · {{'روشن' if c.bot_enabled else 'خاموش'}}</small></span><span class="arrow">ارسال ←</span></a>{% else %}<div class="empty">در این بخش هنوز گفتگویی شناسایی نشده است.</div>{% endfor %}</div>{% endblock %}"""
+    return render_template_string(page,kind=kind,chats=chats)
+
+@app.route("/profile")
+@login_required
+def profile_page():
+    with db() as con:
+        account=con.execute("SELECT * FROM users WHERE id=?",(session["user_id"],)).fetchone()
+        bots=con.execute("SELECT * FROM bots WHERE user_id=? ORDER BY id DESC",(session["user_id"],)).fetchall()
+    days=subscription_days(account)
+    page="""{% extends 'base.html' %}{% block content %}
+<div class="pagehead"><div><div class="eyebrow">MY PROFILE</div><h1>پروفایل <em>من</em></h1><p>وضعیت حساب و اشتراک شما</p></div><a class="btn ghost" href="/dashboard">داشبورد</a></div>
+<div class="profilehero"><div class="eyebrow">SUBSCRIPTION STATUS</div><div class="count">{{'∞' if days is none else (days if days>=0 else 0)}}</div><h2>{{'روز تا پایان اشتراک' if days is not none else 'اشتراک بدون تاریخ پایان'}}</h2><div class="progress"><i style="width:{{100 if days is none else (0 if days<0 else (100 if days>30 else (days/30*100)))}}%"></i></div><p>{{'پایان اشتراک: ' ~ account.subscription_end if account.subscription_end else 'تاریخ انقضا تعیین نشده است'}}</p><a class="btn primary" href="https://rubika.ir/Aryanhaa" target="_blank" rel="noopener">افزایش اشتراک</a><span class="pill {{'on' if account_allowed else 'off'}}">{{'حساب فعال' if account_allowed else 'اشتراک منقضی یا حساب غیرفعال'}}</span></div>
+<div class="panel"><div class="eyebrow">MY BOTS</div><h2>ربات‌های من</h2>{% for b in bots %}<a class="chatrow" href="/bots/{{b.id}}/view"><span class="chaticon">✦</span><span class="grow"><b>{{b.name}}</b><small>{{'فعال' if b.enabled else 'خاموش'}}</small></span><span class="arrow">←</span></a>{% else %}<div class="empty">رباتی ثبت نشده.</div>{% endfor %}</div>{% endblock %}"""
+    return render_template_string(page,account=account,days=days,account_allowed=account_allowed(account),bots=bots)
+
+
+@app.route("/health")
+def health():
+    return {"ok": True, "service": "DARK BOT", "version": VERSION}
+
+init_db()
+if __name__ == "__main__":
+    ensure_runtime()
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=False)
