@@ -395,26 +395,72 @@ def stats_reply(bot_id, token, chat_id, command, sender, target):
             f"تعداد پیام‌ها: {row['message_count'] if row else 0}\nتعداد اخطارها: {row['warnings'] if row else 0}\nمقام: {role}")
     return (text, mention_metadata(text, [(username, user_id)]))
 def process_welcome_message_event(bot_id, token, update, msg, chat_id):
-    """Handle Rubika system messages announcing that members joined a group."""
-    sources = [msg, update]
-    for source in list(sources):
-        if isinstance(source, dict):
-            for key in ("message", "data", "event"):
-                nested = source.get(key)
-                if isinstance(nested, dict):
-                    sources.append(nested)
-    event_data = None
-    for source in sources:
-        if isinstance(source, dict):
-            candidate = source.get("event_data")
-            if isinstance(candidate, dict):
-                event_data = candidate
-                break
-    if not event_data:
-        return False
+    """Detect Rubika group-member join notices across the update payload."""
+    sources = []
+    pending = [update, msg]
+    seen = set()
+    while pending and len(sources) < 80:
+        value = pending.pop(0)
+        if isinstance(value, dict):
+            marker = id(value)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            sources.append(value)
+            for child in value.values():
+                if isinstance(child, (dict, list)):
+                    pending.append(child)
+                elif isinstance(child, str) and child[:1] in ("{", "[") and len(child) < 20000:
+                    try:
+                        parsed = __import__("json").loads(child)
+                        if isinstance(parsed, (dict, list)):
+                            pending.append(parsed)
+                    except Exception:
+                        pass
+        elif isinstance(value, list):
+            pending.extend(value[:30])
 
-    event_type = str(event_data.get("type") or "").replace("_", "").lower()
-    if event_type not in ("addedgroupmembers", "joinedgroupbylink"):
+    def norm(value):
+        return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+
+    join_names = {
+        "addedgroupmembers", "joinedgroupbylink", "groupmembersadded",
+        "memberjoined", "newmember", "newmembers", "userjoined",
+        "useradded", "participantjoined", "membersadded", "addmembers",
+        "groupmemberjoined", "joinedgroup"
+    }
+    event_types = []
+    member_candidates = []
+    for source in sources:
+        for key in ("type", "event_type", "action", "status", "message_type", "service_type"):
+            value = source.get(key)
+            if value:
+                event_types.append(norm(value))
+        for key in ("event_data", "event", "aux_data"):
+            value = source.get(key)
+            if isinstance(value, dict):
+                for nested_key in ("type", "event_type", "action", "status", "join_type"):
+                    if value.get(nested_key):
+                        event_types.append(norm(value.get(nested_key)))
+        for key in ("added_members", "new_members", "members", "users", "joined_users",
+                    "new_chat_members", "participants", "member_list"):
+            value = source.get(key)
+            if isinstance(value, list):
+                member_candidates.extend(x for x in value if isinstance(x, dict))
+            elif isinstance(value, dict):
+                member_candidates.append(value)
+        for key in ("added_member", "new_member", "new_chat_member", "joined_user",
+                    "user", "member", "participant", "user_object"):
+            value = source.get(key)
+            if isinstance(value, dict):
+                member_candidates.append(value)
+
+    matched_type = next((kind for kind in event_types
+                         if kind in join_names or any(name in kind for name in join_names)), "")
+    # Some Rubika updates carry member IDs but omit a descriptive event type.
+    if not matched_type and member_candidates:
+        matched_type = "memberpayload"
+    if not matched_type:
         return False
 
     with db() as con:
@@ -423,31 +469,25 @@ def process_welcome_message_event(bot_id, token, update, msg, chat_id):
             (bot_id, chat_id)
         ).fetchone()
     if not row or not row["welcome_enabled"]:
+        log.info("Member-join update detected but welcome is disabled bot=%s chat=%s type=%s",
+                 bot_id, chat_id, matched_type)
         return True
 
-    # Rubika system-message payloads vary; use names when supplied and a
-    # generic welcome when the event only identifies that a member joined.
-    members = []
-    for source in sources + [event_data]:
-        if not isinstance(source, dict):
-            continue
-        for key in ("added_members", "new_members", "members", "users", "joined_users"):
-            value = source.get(key)
-            if isinstance(value, list):
-                members.extend(x for x in value if isinstance(x, dict))
-            elif isinstance(value, dict):
-                members.append(value)
-        for key in ("added_member", "new_member", "user", "member", "participant"):
-            value = source.get(key)
-            if isinstance(value, dict):
-                members.append(value)
-
-    # Deduplicate members by their Rubika user ID.
+    # Convert flat user IDs to member objects when the API omits a nested user.
+    if not member_candidates:
+        for source in sources:
+            for key in ("user_id", "member_id", "participant_id", "joined_user_id"):
+                uid = source.get(key)
+                if uid:
+                    member_candidates.append({
+                        "user_id": str(uid),
+                        "first_name": source.get("first_name") or source.get("name") or ""
+                    })
     unique = {}
-    for member in members:
+    for member in member_candidates:
         uid = str(member.get("user_id") or member.get("id") or member.get("user_guid") or "")
-        key = uid or repr(sorted(member.items()))
-        unique[key] = member
+        if uid:
+            unique[uid] = member
     if not unique:
         unique["generic"] = {}
 
@@ -462,9 +502,12 @@ def process_welcome_message_event(bot_id, token, update, msg, chat_id):
         try:
             result = api(token, "sendMessage", {"chat_id": chat_id, "text": greeting}, timeout=15)
             if not api_ok(result):
-                detail = result.get("description") or result.get("message") or str(result)
+                detail = result.get("description") or result.get("message") or result.get("status_det") or str(result)
                 set_group_error(bot_id, chat_id, detail)
-                log.warning("Welcome send rejected bot=%s chat=%s: %s", bot_id, chat_id, detail)
+                log.warning("Welcome send rejected bot=%s chat=%s type=%s: %s",
+                            bot_id, chat_id, matched_type, detail)
+            else:
+                log.info("Welcome sent bot=%s chat=%s member=%s", bot_id, chat_id, uid or "unknown")
         except Exception as exc:
             set_group_error(bot_id, chat_id, exc)
             log.exception("Welcome message failed bot=%s chat=%s", bot_id, chat_id)
@@ -474,8 +517,8 @@ def process_welcome_message_event(bot_id, token, update, msg, chat_id):
 def process_message(bot_id, token, update, msg, chat_id):
     if not chat_id:
         return
-    # Member-join notices arrive as system messages (AddedGroupMembers /
-    # JoinedGroupByLink), not as standalone EventData updates.
+    # Inspect all update/message fields before normal chat handling so system
+    # notices are not treated as ordinary user messages.
     if process_welcome_message_event(bot_id, token, update, msg, chat_id):
         return
     category = discover_group(bot_id, token, chat_id, update, msg)
