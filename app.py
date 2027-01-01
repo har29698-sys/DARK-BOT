@@ -158,113 +158,6 @@ def api(token, method, payload=None, timeout=18):
 def api_ok(data):
     return str(data.get("status", "")).upper() == "OK"
 
-# AI video generation uses fal's queued API so the bot's update loop stays responsive.
-VIDEO_MODEL_URL = "https://queue.fal.run/minimax/h3-max-turbo/text-to-video"
-video_jobs, video_jobs_lock = set(), threading.Lock()
-
-def run_video_generation(token, chat_id, prompt, reply_to_message_id=None):
-    video_path = None
-    try:
-        fal_key = os.environ.get("FAL_KEY", "").strip()
-        if not fal_key:
-            raise RuntimeError("کلید FAL_KEY در تنظیمات Railway ثبت نشده است.")
-        headers = {"Authorization": "Key " + fal_key, "Content-Type": "application/json"}
-        submitted = requests.post(
-            VIDEO_MODEL_URL,
-            headers=headers,
-            json={"prompt": prompt, "duration": 5, "resolution": "480P",
-                  "aspect_ratio": "16:9", "prompt_expansion_mode": "balanced",
-                  "enable_safety_checker": True},
-            timeout=45
-        )
-        submitted.raise_for_status()
-        job = submitted.json()
-        request_id = job.get("request_id")
-        status_url = job.get("status_url")
-        response_url = job.get("response_url")
-        if not request_id or not status_url or not response_url:
-            raise RuntimeError("پاسخ سرویس ساخت ویدیو ناقص بود.")
-        completed = False
-        for _ in range(120):
-            time.sleep(5)
-            status_response = requests.get(status_url, headers={"Authorization": "Key " + fal_key}, timeout=30)
-            status_response.raise_for_status()
-            status_data = status_response.json()
-            if status_data.get("status") == "COMPLETED":
-                if status_data.get("error"):
-                    raise RuntimeError("ساخت ویدیو توسط سرویس ناموفق بود: " + str(status_data.get("error"))[:180])
-                completed = True
-                break
-        if not completed:
-            raise RuntimeError("ساخت ویدیو بیش از حد طول کشید؛ کمی بعد دوباره امتحان کن.")
-        result_response = requests.get(response_url, headers={"Authorization": "Key " + fal_key}, timeout=45)
-        result_response.raise_for_status()
-        result_data = result_response.json()
-        video_url = ((result_data.get("video") or {}).get("url")
-                     if isinstance(result_data.get("video"), dict) else None)
-        if not video_url:
-            raise RuntimeError("لینک فایل ویدیویی از سرویس دریافت نشد.")
-        with tempfile.NamedTemporaryFile(prefix="darkbot_video_", suffix=".mp4", delete=False) as video_file:
-            video_path = video_file.name
-            total = 0
-            with requests.get(video_url, stream=True, timeout=(15, 90)) as download_response:
-                download_response.raise_for_status()
-                declared_size = int(download_response.headers.get("content-length") or 0)
-                if declared_size > 49 * 1024 * 1024:
-                    raise RuntimeError("حجم ویدیو از محدودیت ارسال روبیکا بیشتر است.")
-                for chunk in download_response.iter_content(chunk_size=1024 * 1024):
-                    if not chunk:
-                        continue
-                    total += len(chunk)
-                    if total > 49 * 1024 * 1024:
-                        raise RuntimeError("حجم ویدیو از محدودیت ارسال روبیکا بیشتر است.")
-                    video_file.write(chunk)
-        if total == 0:
-            raise RuntimeError("فایل ویدیویی خالی دریافت شد.")
-        upload_request = api(token, "requestSendFile", {"type": "Video"}, timeout=30)
-        if not api_ok(upload_request):
-            raise RuntimeError("روبیکا اجازه آپلود ویدیو نداد: " + str(upload_request)[:180])
-        upload_data = upload_request.get("data") if isinstance(upload_request.get("data"), dict) else upload_request
-        upload_url = upload_data.get("upload_url")
-        if not upload_url:
-            raise RuntimeError("آدرس آپلود ویدیو از روبیکا دریافت نشد.")
-        with open(video_path, "rb") as video_handle:
-            upload_response = requests.post(
-                upload_url,
-                files={"file": (os.path.basename(video_path), video_handle, "video/mp4")},
-                timeout=120
-            )
-        upload_response.raise_for_status()
-        upload_result = upload_response.json()
-        if not isinstance(upload_result, dict) or str(upload_result.get("status", "OK")).upper() != "OK":
-            raise RuntimeError("آپلود ویدیو در روبیکا ناموفق بود: " + str(upload_result)[:180])
-        upload_data = upload_result.get("data") if isinstance(upload_result.get("data"), dict) else upload_result
-        file_id = upload_data.get("file_id")
-        if not file_id:
-            raise RuntimeError("شناسه فایل ویدیویی از روبیکا دریافت نشد.")
-        payload = {"chat_id": chat_id, "file_id": file_id, "text": "🎬 ویدیوی ساخته‌شده با هوش مصنوعی"}
-        if reply_to_message_id:
-            payload["reply_to_message_id"] = str(reply_to_message_id)
-        sent = api(token, "sendFile", payload, timeout=60)
-        if not api_ok(sent):
-            raise RuntimeError("ویدیو ساخته شد اما ارسال آن در روبیکا ناموفق بود: " + str(sent)[:180])
-    except Exception as exc:
-        log.exception("AI video generation failed for chat=%s", chat_id)
-        try:
-            api(token, "sendMessage", {"chat_id": chat_id,
-                "text": "❌ ساخت یا ارسال ویدیو ناموفق بود. " + str(exc)[:220]})
-        except Exception:
-            pass
-    finally:
-        if video_path:
-            try:
-                os.remove(video_path)
-            except OSError:
-                pass
-        with video_jobs_lock:
-            video_jobs.discard(str(chat_id))
-
-
 def set_bot_error(bot_id, message):
     with db() as con:
         con.execute("UPDATE bots SET last_error=? WHERE id=?", (str(message)[:500], bot_id))
@@ -549,6 +442,18 @@ def process_message(bot_id, token, update, msg, chat_id):
 
 ━━━━━━━━━━━━━━━━━━
 
+🤖 ۸. هوش مصنوعی
+
+برای پرسیدن سوال یا گفتگو با هوش مصنوعی:
+«هوش مصنوعی : سوالت رو بنویس»
+
+مثال:
+«هوش مصنوعی : درباره منظومه شمسی توضیح بده»
+
+ربات پاسخ می‌دهد و چند پیام قبلی همان کاربر را برای ادامه گفتگو نگه می‌دارد.
+
+━━━━━━━━━━━━━━━━━━
+
 🎙️ ۷. ساخت ویس (Text to Voice)
 
 با استفاده از این قابلیت می‌توانید متن دلخواه خود را به پیام صوتی تبدیل کنید.
@@ -581,35 +486,78 @@ def process_message(bot_id, token, update, msg, chat_id):
         api(token, "sendMessage", {"chat_id": chat_id, "text": guide_text})
         return
 
-    # Text-to-video: "فیلم : توضیح صحنه" works in groups and private chats.
-    video_match = re.fullmatch(r"فیلم\s*[:：]\s*(.+)", str(text).strip(), flags=re.DOTALL)
-    if video_match:
-        video_prompt = video_match.group(1).strip()
-        if not video_prompt:
-            api(token, "sendMessage", {"chat_id": chat_id, "text": "بعد از «فیلم :» صحنه موردنظرت رو توضیح بده."})
+    # OpenAI assistant: "هوش مصنوعی : سوال" works in groups and private chats.
+    ai_match = re.fullmatch(r"(?:هوش\\s*مصنوعی|چت\\s*جی\\s*پی\\s*تی|ai)\\s*[:：]\\s*(.+)", str(text).strip(), flags=re.DOTALL | re.IGNORECASE)
+    if ai_match:
+        question = ai_match.group(1).strip()
+        if len(question) > 6000:
+            api(token, "sendMessage", {"chat_id": chat_id, "text": "متن سوال خیلی طولانیه؛ حداکثر ۶۰۰۰ کاراکتر بفرست."})
             return
-        if len(video_prompt) > 1200:
-            api(token, "sendMessage", {"chat_id": chat_id, "text": "توضیح ویدیو خیلی طولانیه؛ حداکثر ۱۲۰۰ کاراکتر بفرست."})
-            return
-        if not os.environ.get("FAL_KEY", "").strip():
+        openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+        if not openai_key:
             api(token, "sendMessage", {"chat_id": chat_id,
-                "text": "برای فعال شدن ساخت ویدیو، مدیر ربات باید کلید FAL_KEY رو در Variables سرویس Railway ثبت کنه."})
+                "text": "برای فعال شدن هوش مصنوعی، مدیر ربات باید OPENAI_API_KEY رو در Variables سرویس Railway ثبت کنه."})
             return
-        with video_jobs_lock:
-            if str(chat_id) in video_jobs:
-                api(token, "sendMessage", {"chat_id": chat_id, "text": "⏳ برای این گفتگو یک ویدیو در حال ساخته؛ بعد از ارسالش دوباره درخواست بده."})
-                return
-            video_jobs.add(str(chat_id))
+        sender_id = str(msg.get("sender_id") or msg.get("user_id") or msg.get("author_id") or "")
+        sender_obj = msg.get("author_object") or msg.get("sender") or msg.get("author") or msg.get("from") or {}
+        if not sender_id and isinstance(sender_obj, dict):
+            sender_id = str(sender_obj.get("user_id") or sender_obj.get("id") or sender_obj.get("user_guid") or "")
+        history_key = sender_id or "shared"
         try:
+            with db() as con:
+                con.execute("""CREATE TABLE IF NOT EXISTS ai_chat_history(
+                    bot_id INTEGER NOT NULL, chat_id TEXT NOT NULL, user_id TEXT NOT NULL,
+                    role TEXT NOT NULL, content TEXT NOT NULL, created_at REAL NOT NULL)""")
+                rows = con.execute("""SELECT role,content FROM ai_chat_history
+                    WHERE bot_id=? AND chat_id=? AND user_id=? ORDER BY created_at DESC,rowid DESC LIMIT 10""",
+                    (bot_id, chat_id, history_key)).fetchall()
+            history = [{"role": row["role"], "content": row["content"]} for row in reversed(rows)]
+            history.append({"role": "user", "content": question})
+            response = requests.post(
+                "https://api.openai.com/v1/responses",
+                headers={"Authorization": "Bearer " + openai_key, "Content-Type": "application/json"},
+                json={"model": os.environ.get("OPENAI_MODEL", "gpt-6-luna"),
+                      "instructions": "تو دستیار فارسی‌زبان DARK BOT هستی. طبیعی، دقیق و محترمانه به زبان کاربر پاسخ بده.",
+                      "input": history, "store": False, "max_output_tokens": 900},
+                timeout=75
+            )
+            response.raise_for_status()
+            response_data = response.json()
+            answer_parts = []
+            for item in response_data.get("output", []):
+                if item.get("type") == "message":
+                    for part in item.get("content", []):
+                        if part.get("type") == "output_text" and part.get("text"):
+                            answer_parts.append(part["text"])
+            answer = "\\n".join(answer_parts).strip()
+            if not answer:
+                raise RuntimeError("پاسخ متنی از هوش مصنوعی دریافت نشد.")
+            with db() as con:
+                con.executemany("""INSERT INTO ai_chat_history(bot_id,chat_id,user_id,role,content,created_at)
+                    VALUES(?,?,?,?,?,?)""", [
+                        (bot_id, chat_id, history_key, "user", question, time.time()),
+                        (bot_id, chat_id, history_key, "assistant", answer, time.time())
+                    ])
+                con.execute("""DELETE FROM ai_chat_history WHERE bot_id=? AND chat_id=? AND user_id=?
+                    AND rowid NOT IN (SELECT rowid FROM ai_chat_history WHERE bot_id=? AND chat_id=? AND user_id=?
+                    ORDER BY created_at DESC,rowid DESC LIMIT 20)""",
+                    (bot_id, chat_id, history_key, bot_id, chat_id, history_key))
+            for start in range(0, len(answer), 3500):
+                payload = {"chat_id": chat_id, "text": answer[start:start+3500]}
+                if message_id and start == 0:
+                    payload["reply_to_message_id"] = str(message_id)
+                sent = api(token, "sendMessage", payload, timeout=35)
+                if not api_ok(sent):
+                    set_group_error(bot_id, chat_id, sent)
+                    break
+        except requests.HTTPError as exc:
+            log.warning("OpenAI API request failed: %s", str(exc)[:250])
             api(token, "sendMessage", {"chat_id": chat_id,
-                "text": "🎬 درخواستت ثبت شد؛ دارم ویدیوت رو می‌سازم. ممکنه چند دقیقه طول بکشه.",
-                **({"reply_to_message_id": str(message_id)} if message_id else {})})
-            threading.Thread(target=run_video_generation,
-                args=(token, chat_id, video_prompt, message_id), daemon=True).start()
-        except Exception:
-            with video_jobs_lock:
-                video_jobs.discard(str(chat_id))
-            raise
+                "text": "❌ ارتباط با هوش مصنوعی ناموفق بود. کلید API، اعتبار حساب و نام مدل را بررسی کنید."})
+        except Exception as exc:
+            log.exception("AI assistant request failed")
+            api(token, "sendMessage", {"chat_id": chat_id,
+                "text": "❌ دریافت پاسخ از هوش مصنوعی ناموفق بود: " + str(exc)[:180]})
         return
 
     # Text-to-speech: "تبدیل : متن" -> Persian voice message.
