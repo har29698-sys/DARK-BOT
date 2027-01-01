@@ -232,8 +232,10 @@ def discover_group(bot_id, token, chat_id, update, message):
     return category
 
 def process_event(bot_id, token, update, chat_id):
-    """Register chat events: bot added, permissions changed, bot removed."""
-    event = update.get("event_data") or {}
+    """Register chat events and greet newly joined members."""
+    event = update.get("event_data") or update.get("event") or {}
+    if not isinstance(event, dict):
+        event = {}
     event_type = str(event.get("type") or update.get("type") or "")
     if event_type == "BotRemoved":
         with db() as con:
@@ -241,6 +243,52 @@ def process_event(bot_id, token, update, chat_id):
         return
     if event_type in ("BotJoined", "BotPermissionsChanged"):
         discover_group(bot_id, token, chat_id, update, {})
+    # Rubika event payloads can name the joining user in different fields.
+    join_markers = ("join", "joined", "memberadded", "useradded", "newmember", "participantjoined")
+    event_hint = " ".join(str(event.get(k) or update.get(k) or "") for k in
+                          ("type", "action", "event_type", "status", "member_status")).lower()
+    users = []
+    for source in (event, update):
+        for key in ("new_member", "new_chat_member", "joined_user", "user", "user_object",
+                    "member", "participant", "added_member"):
+            value = source.get(key)
+            if isinstance(value, dict):
+                users.append(value)
+        for key in ("new_members", "new_chat_members", "joined_users", "added_members", "users"):
+            value = source.get(key)
+            if isinstance(value, list):
+                users.extend(x for x in value if isinstance(x, dict))
+    is_join = any(marker in event_hint.replace("_", "").replace(" ", "") for marker in join_markers)
+    if not users and is_join:
+        for source in (event, update):
+            uid = (source.get("user_id") or source.get("member_id") or source.get("participant_id")
+                   or source.get("joined_user_id"))
+            if uid:
+                users.append({"user_id": uid, "first_name": source.get("first_name") or source.get("name") or ""})
+    if not users:
+        return
+    with db() as con:
+        row = con.execute("SELECT welcome_enabled,welcome_text FROM groups WHERE bot_id=? AND chat_id=?",
+                          (bot_id, chat_id)).fetchone()
+    # Welcome is on by default for every group; existing per-group text is respected.
+    welcome_text = (row["welcome_text"] if row and row["welcome_text"] else
+                    "سلام {name}، به گروه خوش اومدی 🌹")
+    if row and not row["welcome_enabled"]:
+        return
+    for member in users:
+        uid = str(member.get("user_id") or member.get("id") or member.get("user_guid") or "")
+        name = " ".join(str(member.get(k) or "") for k in ("first_name", "last_name")).strip()
+        name = name or str(member.get("name") or member.get("username") or "دوست عزیز")
+        greeting = welcome_text.replace("{name}", name).replace("{username}", str(member.get("username") or ""))
+        if uid:
+            greeting = greeting.replace("{id}", uid)
+        try:
+            result = api(token, "sendMessage", {"chat_id": chat_id, "text": greeting}, timeout=15)
+            if not api_ok(result):
+                set_group_error(bot_id, chat_id, result.get("description") or result.get("message") or str(result))
+        except Exception as exc:
+            set_group_error(bot_id, chat_id, exc)
+            log.exception("Welcome message failed bot=%s chat=%s", bot_id, chat_id)
 
 STATS_COMMANDS = ("آمار گروه", "آمارم", "آمارش")
 ADMIN_ROLES = ("administrator", "admin", "creator", "owner", "groupadmin", "group_admin")
@@ -442,17 +490,7 @@ def process_message(bot_id, token, update, msg, chat_id):
 
 ━━━━━━━━━━━━━━━━━━
 
-🤖 ۸. هوش مصنوعی
 
-برای پرسیدن سوال یا گفتگو با هوش مصنوعی:
-«هوش مصنوعی : سوالت رو بنویس»
-
-مثال:
-«هوش مصنوعی : درباره منظومه شمسی توضیح بده»
-
-ربات پاسخ می‌دهد و چند پیام قبلی همان کاربر را برای ادامه گفتگو نگه می‌دارد.
-
-━━━━━━━━━━━━━━━━━━
 
 🎙️ ۷. ساخت ویس (Text to Voice)
 
@@ -484,80 +522,6 @@ def process_message(bot_id, token, update, msg, chat_id):
 مدیریت حرفه‌ای و هوشمند گروه‌های روبیکا
 پشتیبانی: @Aryanhaa"""
         api(token, "sendMessage", {"chat_id": chat_id, "text": guide_text})
-        return
-
-    # OpenAI assistant: "هوش مصنوعی : سوال" works in groups and private chats.
-    ai_match = re.fullmatch(r"(?:هوش\s*مصنوعی|چت\s*جی\s*پی\s*تی|ai)\s*[:：]\s*(.+)", str(text).strip(), flags=re.DOTALL | re.IGNORECASE)
-    if ai_match:
-        question = ai_match.group(1).strip()
-        if len(question) > 6000:
-            api(token, "sendMessage", {"chat_id": chat_id, "text": "متن سوال خیلی طولانیه؛ حداکثر ۶۰۰۰ کاراکتر بفرست."})
-            return
-        openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
-        if not openai_key:
-            api(token, "sendMessage", {"chat_id": chat_id,
-                "text": "برای فعال شدن هوش مصنوعی، مدیر ربات باید OPENAI_API_KEY رو در Variables سرویس Railway ثبت کنه."})
-            return
-        sender_id = str(msg.get("sender_id") or msg.get("user_id") or msg.get("author_id") or "")
-        sender_obj = msg.get("author_object") or msg.get("sender") or msg.get("author") or msg.get("from") or {}
-        if not sender_id and isinstance(sender_obj, dict):
-            sender_id = str(sender_obj.get("user_id") or sender_obj.get("id") or sender_obj.get("user_guid") or "")
-        history_key = sender_id or "shared"
-        try:
-            with db() as con:
-                con.execute("""CREATE TABLE IF NOT EXISTS ai_chat_history(
-                    bot_id INTEGER NOT NULL, chat_id TEXT NOT NULL, user_id TEXT NOT NULL,
-                    role TEXT NOT NULL, content TEXT NOT NULL, created_at REAL NOT NULL)""")
-                rows = con.execute("""SELECT role,content FROM ai_chat_history
-                    WHERE bot_id=? AND chat_id=? AND user_id=? ORDER BY created_at DESC,rowid DESC LIMIT 10""",
-                    (bot_id, chat_id, history_key)).fetchall()
-            history = [{"role": row["role"], "content": row["content"]} for row in reversed(rows)]
-            history.append({"role": "user", "content": question})
-            response = requests.post(
-                "https://api.openai.com/v1/responses",
-                headers={"Authorization": "Bearer " + openai_key, "Content-Type": "application/json"},
-                json={"model": os.environ.get("OPENAI_MODEL", "gpt-6-luna"),
-                      "instructions": "تو دستیار فارسی‌زبان DARK BOT هستی. طبیعی، دقیق و محترمانه به زبان کاربر پاسخ بده.",
-                      "input": history, "store": False, "max_output_tokens": 900},
-                timeout=75
-            )
-            response.raise_for_status()
-            response_data = response.json()
-            answer_parts = []
-            for item in response_data.get("output", []):
-                if item.get("type") == "message":
-                    for part in item.get("content", []):
-                        if part.get("type") == "output_text" and part.get("text"):
-                            answer_parts.append(part["text"])
-            answer = "\n".join(answer_parts).strip()
-            if not answer:
-                raise RuntimeError("پاسخ متنی از هوش مصنوعی دریافت نشد.")
-            with db() as con:
-                con.executemany("""INSERT INTO ai_chat_history(bot_id,chat_id,user_id,role,content,created_at)
-                    VALUES(?,?,?,?,?,?)""", [
-                        (bot_id, chat_id, history_key, "user", question, time.time()),
-                        (bot_id, chat_id, history_key, "assistant", answer, time.time())
-                    ])
-                con.execute("""DELETE FROM ai_chat_history WHERE bot_id=? AND chat_id=? AND user_id=?
-                    AND rowid NOT IN (SELECT rowid FROM ai_chat_history WHERE bot_id=? AND chat_id=? AND user_id=?
-                    ORDER BY created_at DESC,rowid DESC LIMIT 20)""",
-                    (bot_id, chat_id, history_key, bot_id, chat_id, history_key))
-            for start in range(0, len(answer), 3500):
-                payload = {"chat_id": chat_id, "text": answer[start:start+3500]}
-                if message_id and start == 0:
-                    payload["reply_to_message_id"] = str(message_id)
-                sent = api(token, "sendMessage", payload, timeout=35)
-                if not api_ok(sent):
-                    set_group_error(bot_id, chat_id, sent)
-                    break
-        except requests.HTTPError as exc:
-            log.warning("OpenAI API request failed: %s", str(exc)[:250])
-            api(token, "sendMessage", {"chat_id": chat_id,
-                "text": "❌ ارتباط با هوش مصنوعی ناموفق بود. کلید API، اعتبار حساب و نام مدل را بررسی کنید."})
-        except Exception as exc:
-            log.exception("AI assistant request failed")
-            api(token, "sendMessage", {"chat_id": chat_id,
-                "text": "❌ دریافت پاسخ از هوش مصنوعی ناموفق بود: " + str(exc)[:180]})
         return
 
     # Text-to-speech: "تبدیل : متن" -> Persian voice message.
