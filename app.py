@@ -1010,8 +1010,7 @@ def index():
 
 @app.route("/register", methods=["GET", "POST"])
 def register():
-    flash("ساخت حساب فقط از طریق مدیر سیستم انجام می‌شود.", "error")
-    return redirect(url_for("login"))
+    return redirect(url_for("support", reason="register"))
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
@@ -1025,7 +1024,7 @@ def login():
         if not user:
             return redirect(url_for("support", reason="missing"))
         elif not check_password_hash(user["password_hash"], password):
-            flash("رمز عبور اشتباه است.", "error")
+            return redirect(url_for("support", reason="wrong"))
         elif not user["is_active"]:
             return redirect(url_for("support", reason="disabled"))
         elif subscription_days(user) is not None and subscription_days(user) < 0:
@@ -1045,9 +1044,11 @@ def logout():
 def support():
     reason = request.args.get("reason", "")
     messages = {
-        "expired": "اشتراک این حساب به پایان رسیده است.",
-        "disabled": "این حساب توسط مدیر غیرفعال شده است.",
-        "missing": "این نام کاربری وجود ندارد. برای ساخت و فعال‌سازی حساب با پشتیبانی پیام بدهید."
+        "wrong": "رمز عبور واردشده اشتباه است. رمز را بررسی کنید یا برای راهنمایی با پشتیبانی پیام بدهید.",
+        "expired": "تاریخ اشتراک این حساب به پایان رسیده است. برای تمدید اشتراک با پشتیبانی پیام بدهید.",
+        "disabled": "این حساب توسط مدیر غیرفعال شده است. برای بررسی و فعال‌سازی دوباره با پشتیبانی پیام بدهید.",
+        "missing": "این نام کاربری در سیستم وجود ندارد. برای ساخت حساب با پشتیبانی پیام بدهید.",
+        "register": "ساخت حساب کاربری فقط توسط مدیر انجام می‌شود. برای درخواست ساخت حساب، در روبیکا به پشتیبانی پیام بدهید."
     }
     message = messages.get(reason, "برای هرگونه سؤال، خرید اشتراک یا فعال‌سازی حساب با پشتیبانی در ارتباط باشید.")
     page = """{% extends 'base.html' %}{% block content %}
