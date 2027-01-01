@@ -487,7 +487,7 @@ def process_message(bot_id, token, update, msg, chat_id):
         return
 
     # OpenAI assistant: "هوش مصنوعی : سوال" works in groups and private chats.
-    ai_match = re.fullmatch(r"(?:هوش\\s*مصنوعی|چت\\s*جی\\s*پی\\s*تی|ai)\\s*[:：]\\s*(.+)", str(text).strip(), flags=re.DOTALL | re.IGNORECASE)
+    ai_match = re.fullmatch(r"(?:هوش\s*مصنوعی|چت\s*جی\s*پی\s*تی|ai)\s*[:：]\s*(.+)", str(text).strip(), flags=re.DOTALL | re.IGNORECASE)
     if ai_match:
         question = ai_match.group(1).strip()
         if len(question) > 6000:
