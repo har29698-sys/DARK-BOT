@@ -590,7 +590,11 @@ def process_message(bot_id, token, update, msg, chat_id):
             return
 
         mute_match = re.fullmatch(r"سکوت\s+(\d+)\s*(دقیقه|ساعت)?", command_text)
-        action = "warn" if command_text == "اخطار" else ("unmute" if command_text in ("رفع سکوت", "آزاد") else ("mute" if mute_match else ""))
+        normalized_command = command_text.replace("ي", "ی").replace("ك", "ک").strip()
+        action = ("warn" if normalized_command == "اخطار" else
+                  "clear_warnings" if normalized_command in ("حذف اخطار", "پاک کردن اخطار", "صفر کردن اخطار") else
+                  "unmute" if normalized_command in ("رفع سکوت", "آزاد") else
+                  "mute" if mute_match else "")
         if action:
             if not target_id:
                 api(token, "sendMessage", {"chat_id":chat_id,"text":"برای اجرای دستور، روی پیام عضو ریپلای کن."})
@@ -609,6 +613,9 @@ def process_message(bot_id, token, update, msg, chat_id):
                     con.execute("INSERT INTO member_stats(bot_id,chat_id,user_id,display_name,warnings) VALUES(?,?,?,?,1) ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET warnings=warnings+1,display_name=excluded.display_name",(bot_id,chat_id,str(target_id),str(target_name)))
                     count=con.execute("SELECT warnings FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",(bot_id,chat_id,str(target_id))).fetchone()["warnings"]
                     answer="⚠️ به "+str(target_name)+" اخطار داده شد. مجموع اخطارها: "+str(count)
+                elif action == "clear_warnings":
+                    con.execute("UPDATE member_stats SET warnings=0 WHERE bot_id=? AND chat_id=? AND user_id=?",(bot_id,chat_id,str(target_id)))
+                    answer="✅ تمام اخطارهای "+str(target_name)+" پاک شد."
                 elif action == "mute":
                     minutes=int(mute_match.group(1))
                     if mute_match.group(2) == "ساعت": minutes *= 60
