@@ -3,6 +3,7 @@
 <div class="pagehead"><div><h1>{{chat.title}}</h1><p>{{chat.bot_name}}، {{'گروه' if is_group else 'گفتگوی خصوصی'}}</p></div><a class="btn" href="/bots/{{chat.bot_id}}/view">بازگشت</a></div>
 {% if not chat.bot_enabled %}<div class="alert error">ربات خاموش است. برای تغییر کلیدها اول آن را روشن کن.</div>{% endif %}
 <section class="panel">
+{% if is_group %}<form method="post" action="/groups/{{chat.id}}/welcome/toggle" class="switch-row"><span>خوش‌آمدگویی خودکار</span><button class="switcher {{'on' if chat.welcome_enabled else ''}}" aria-label="خوش‌آمدگویی خودکار" aria-pressed="{{'true' if chat.welcome_enabled else 'false'}}" {{'disabled' if not chat.bot_enabled else ''}}></button></form>{% endif %}
 {% for label,on,url in [('ضد لینک',chat.antilink_enabled,'/groups/%d/toggle'|format(chat.id)),('پاسخ خودکار',chat.auto_reply_enabled,('/groups/%d/auto-reply/toggle' if is_group else '/chats/%d/auto-reply/toggle')|format(chat.id))] %}
 {% if is_group or label=='پاسخ خودکار' %}<form method="post" action="{{url}}" class="switch-row"><span>{{label}}</span><button class="switcher {{'on' if on else ''}}" aria-label="{{label}}" aria-pressed="{{'true' if on else 'false'}}" {{'disabled' if not chat.bot_enabled else ''}}></button></form>{% endif %}{% endfor %}
 {% if is_group %}<div class="actions"><a class="btn" href="/groups/{{chat.id}}/stats">آمار گروه</a></div>{% endif %}
