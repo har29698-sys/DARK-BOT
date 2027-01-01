@@ -270,8 +270,10 @@ def process_event(bot_id, token, update, chat_id):
     with db() as con:
         row = con.execute("SELECT welcome_enabled,welcome_text FROM groups WHERE bot_id=? AND chat_id=?",
                           (bot_id, chat_id)).fetchone()
-    # Welcome is on by default for every group; existing per-group text is respected.
-    welcome_text = (row["welcome_text"] if row and row["welcome_text"] else
+    # Send welcome messages only when the group owner has enabled this feature.
+    if not row or not row["welcome_enabled"]:
+        return
+    welcome_text = (row["welcome_text"] if row["welcome_text"] else
                     "سلام {name}، به گروه خوش اومدی 🌹")
     for member in users:
         uid = str(member.get("user_id") or member.get("id") or member.get("user_guid") or "")
@@ -1420,6 +1422,26 @@ def toggle_group(group_id):
                     (int(enabled), group_id))
     flash("ضد لینک برای این گروه فعال شد." if enabled else "ضد لینک این گروه خاموش شد.", "success")
     return redirect(url_for("dashboard"))
+
+@app.route("/groups/<int:group_id>/welcome/toggle", methods=["POST"])
+@login_required
+def toggle_group_welcome(group_id):
+    with db() as con:
+        group = con.execute("""SELECT g.*,b.enabled AS bot_enabled FROM groups g
+            JOIN bots b ON b.id=g.bot_id
+            WHERE g.id=? AND b.user_id=? AND LOWER(g.chat_type)='group'""",
+            (group_id, session["user_id"])).fetchone()
+        if not group:
+            return "گروه پیدا نشد.", 404
+        if not group["bot_enabled"]:
+            flash("ابتدا خود ربات را روشن کن.", "error")
+            return redirect(url_for("chat_view", chat_id=group_id))
+        enabled = not bool(group["welcome_enabled"])
+        con.execute("UPDATE groups SET welcome_enabled=?,last_error=NULL WHERE id=?",
+                    (int(enabled), group_id))
+    flash("خوش‌آمدگویی خودکار فعال شد." if enabled else "خوش‌آمدگویی خودکار خاموش شد.", "success")
+    return redirect(url_for("chat_view", chat_id=group_id))
+
 
 @app.route("/groups/<int:group_id>/auto-reply/toggle", methods=["POST"])
 @login_required
