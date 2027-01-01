@@ -100,7 +100,7 @@ def init_db():
                        ("mention_filter_enabled","INTEGER NOT NULL DEFAULT 0"),("warning_enabled","INTEGER NOT NULL DEFAULT 0"),
                        ("warning_limit","INTEGER NOT NULL DEFAULT 3"),("points_enabled","INTEGER NOT NULL DEFAULT 0"),
                        ("lock_enabled","INTEGER NOT NULL DEFAULT 0"),("lock_start","TEXT DEFAULT '23:00'"),("lock_end","TEXT DEFAULT '07:00'"),
-                       ("deleted_count", "INTEGER NOT NULL DEFAULT 0"),
+                       ("deleted_count", "INTEGER NOT NULL DEFAULT 0"), ("member_count", "INTEGER"), ("members_checked_at", "REAL NOT NULL DEFAULT 0"),
                        ("last_error", "TEXT"), ("last_seen", "TIMESTAMP"), ("owner_id", "TEXT"), ("owner_name", "TEXT"), ("owner_username", "TEXT"), ("admin_ids", "TEXT")],
         }.items():
             cols = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
@@ -397,8 +397,7 @@ def stats_reply(bot_id, token, chat_id, command, sender, target):
             mentions.append((label, str(row["user_id"])))
             lines.append(f"{i}. {label} — {row['message_count']} پیام | {row['warnings']} اخطار")
         text = "\n".join(lines)
-        return (text, mention_metadata(text, mentions))
-    user_id = sender if command == "آمارم" else target
+        return (text, mention_metadata(text, mentions))    user_id = sender if command == "آمارم" else target
     if not user_id:
         return "برای «آمارش» روی پیام عضو ریپلای کن." if command == "آمارش" else "شناسه شما دریافت نشد."
     username = member_label(bot_id, token, chat_id, user_id)
@@ -527,6 +526,81 @@ def process_welcome_message_event(bot_id, token, update, msg, chat_id):
             set_group_error(bot_id, chat_id, exc)
             log.exception("Welcome message failed bot=%s chat=%s", bot_id, chat_id)
     return True
+
+
+
+def get_group_member_count(token, chat_id):
+    """Read the member list using the bot's ViewMembers permission."""
+    last_error = None
+    for method in ("getChatMembers", "getGroupAllMembers"):
+        try:
+            result = api(token, method, {"chat_id": str(chat_id)}, timeout=15)
+            if not api_ok(result):
+                last_error = result.get("description") or result.get("message") or result.get("status_det") or str(result)
+                continue
+            root = result.get("data") if isinstance(result.get("data"), dict) else result
+            # Prefer an explicit total supplied by the API.
+            queue = [root]
+            seen = set()
+            while queue:
+                obj = queue.pop(0)
+                if isinstance(obj, dict):
+                    if id(obj) in seen:
+                        continue
+                    seen.add(id(obj))
+                    for key in ("total_count", "members_count", "member_count", "count"):
+                        value = obj.get(key)
+                        if isinstance(value, (int, float)) or (isinstance(value, str) and value.isdigit()):
+                            return int(value)
+                    for value in obj.values():
+                        if isinstance(value, (dict, list)):
+                            queue.append(value)
+                elif isinstance(obj, list):
+                    # A direct member array is a valid count if no total field exists.
+                    if obj and all(isinstance(x, dict) for x in obj):
+                        return len(obj)
+                    queue.extend(x for x in obj if isinstance(x, (dict, list)))
+            if isinstance(root, list):
+                return len(root)
+        except Exception as exc:
+            last_error = str(exc)
+    raise RuntimeError("دریافت فهرست اعضای گروه ناموفق بود؛ دسترسی ViewMembers ربات را بررسی کنید. " + str(last_error or ""))
+
+
+def check_group_member_growth(bot_id, token, chat_id):
+    """Compare persisted member count and greet once when the count grows."""
+    try:
+        current_count = get_group_member_count(token, chat_id)
+        with db() as con:
+            row = con.execute(
+                "SELECT welcome_enabled,member_count FROM groups WHERE bot_id=? AND chat_id=?",
+                (bot_id, str(chat_id))
+            ).fetchone()
+            if not row:
+                return
+            previous = row["member_count"]
+            con.execute(
+                "UPDATE groups SET member_count=?,members_checked_at=? WHERE bot_id=? AND chat_id=?",
+                (current_count, time.time(), bot_id, str(chat_id))
+            )
+        # First successful read establishes a baseline; it must not greet all existing members.
+        if previous is not None and current_count > int(previous) and row["welcome_enabled"]:
+            added = current_count - int(previous)
+            greeting = ("🌹 یک عضو جدید به جمع ما اضافه شد!\n"
+                        "به خانواده DARK BOT خوش اومدی ❤️")
+            if added > 1:
+                greeting = (f"🌹 {added} عضو جدید به جمع ما اضافه شدند!\n"
+                            "به خانواده DARK BOT خوش اومدید ❤️")
+            sent = api(token, "sendMessage", {"chat_id": str(chat_id), "text": greeting}, timeout=15)
+            if not api_ok(sent):
+                detail = sent.get("description") or sent.get("message") or str(sent)
+                set_group_error(bot_id, chat_id, detail)
+                log.warning("Member-growth welcome rejected bot=%s chat=%s: %s", bot_id, chat_id, detail)
+            else:
+                log.info("Member-growth welcome sent bot=%s chat=%s added=%s", bot_id, chat_id, added)
+    except Exception as exc:
+        set_group_error(bot_id, chat_id, exc)
+        log.warning("Member count check failed bot=%s chat=%s: %s", bot_id, chat_id, exc)
 
 
 def process_message(bot_id, token, update, msg, chat_id):
@@ -797,8 +871,7 @@ def process_message(bot_id, token, update, msg, chat_id):
                             or msg.get("reply_to_id") or reply_obj.get("message_id"))
         if not target_id and reply_message_id:
             with db() as con:
-                cached = con.execute("""SELECT user_id,display_name FROM message_authors
-                    WHERE bot_id=? AND chat_id=? AND message_id=?""",
+                cached = con.execute("""SELECT user_id,display_name FROM message_authors                    WHERE bot_id=? AND chat_id=? AND message_id=?""",
                     (bot_id,chat_id,str(reply_message_id))).fetchone()
             if cached:
                 target_id = cached["user_id"]
@@ -1197,8 +1270,7 @@ def process_message(bot_id, token, update, msg, chat_id):
     download_match = re.match(r"^(?:دانلود|جستجو|پیدا کن)\s*[:：]?\s*(.+)$", str(text or "").strip(), flags=re.DOTALL | re.IGNORECASE)
     if download_match:
         query = download_match.group(1).strip()
-        try:
-            from dark_search import search_web
+        try:            from dark_search import search_web
             results = search_web(query, limit=5)
             if results:
                 lines = ["🔎 نتایج جست‌وجو برای: " + query, ""]
@@ -1247,6 +1319,7 @@ def worker_loop(bot_id, token, stop_event):
         row = con.execute("SELECT offset_id FROM bots WHERE id=?", (bot_id,)).fetchone()
     offset = row["offset_id"] if row else None
     log.info("Worker started for bot %s", bot_id)
+    member_check_times = {}
     while not stop_event.is_set():
         try:
             with db() as con:
@@ -1255,6 +1328,14 @@ def worker_loop(bot_id, token, stop_event):
                 with db() as con: con.execute("UPDATE bots SET enabled=0 WHERE id=?",(bot_id,))
                 log.info("Worker stopped: account inactive/expired bot=%s",bot_id)
                 break
+            now = time.time()
+            with db() as con:
+                tracked_groups = con.execute("SELECT chat_id FROM groups WHERE bot_id=? AND LOWER(chat_type)='group' AND welcome_enabled=1", (bot_id,)).fetchall()
+            for group_row in tracked_groups:
+                group_chat_id = str(group_row["chat_id"])
+                if now - member_check_times.get(group_chat_id, 0) >= 60:
+                    check_group_member_growth(bot_id, token, group_chat_id)
+                    member_check_times[group_chat_id] = now
             payload = {"limit": 100}
             if offset:
                 payload["offset_id"] = str(offset)
@@ -1579,8 +1660,14 @@ def toggle_group_welcome(group_id):
             flash("ابتدا خود ربات را روشن کن.", "error")
             return redirect(url_for("chat_view", chat_id=group_id))
         enabled = not bool(group["welcome_enabled"])
-        con.execute("UPDATE groups SET welcome_enabled=?,last_error=NULL WHERE id=?",
-                    (int(enabled), group_id))
+        baseline = None
+        if enabled:
+            try:
+                baseline = get_group_member_count(group["token"], group["chat_id"])
+            except Exception as exc:
+                log.warning("Could not establish welcome baseline for group %s: %s", group["chat_id"], exc)
+        con.execute("UPDATE groups SET welcome_enabled=?,member_count=COALESCE(?,member_count),members_checked_at=?,last_error=NULL WHERE id=?",
+                    (int(enabled), baseline, time.time(), group_id))
     flash("خوش‌آمدگویی خودکار فعال شد." if enabled else "خوش‌آمدگویی خودکار خاموش شد.", "success")
     return redirect(url_for("chat_view", chat_id=group_id))
 
@@ -1597,8 +1684,7 @@ def toggle_group_auto_reply(group_id):
             return "گروه پیدا نشد.", 404
         if not group["bot_enabled"]:
             flash("ابتدا خود ربات را روشن کن.", "error")
-            return redirect(url_for("dashboard"))
-        enabled = not bool(group["auto_reply_enabled"])
+            return redirect(url_for("dashboard"))        enabled = not bool(group["auto_reply_enabled"])
         con.execute("UPDATE groups SET auto_reply_enabled=?,last_error=NULL WHERE id=?",
                     (int(enabled), group_id))
     flash("پاسخ‌گویی خودکار گروه فعال شد." if enabled else "پاسخ‌گویی خودکار گروه خاموش شد.", "success")
@@ -1855,6 +1941,33 @@ def chat_view(chat_id):
         flash("اطلاعات مالک گروه ذخیره شد.", "success")
         return redirect(url_for("chat_view",chat_id=chat_id))
     return render_template("chat.html",chat=chat)
+
+
+@app.route("/groups/<int:chat_id>/leave", methods=["POST"])
+@login_required
+def leave_group(chat_id):
+    with db() as con:
+        group = con.execute("""SELECT g.id,g.chat_id,g.bot_id,b.token
+            FROM groups g JOIN bots b ON b.id=g.bot_id
+            WHERE g.id=? AND b.user_id=? AND LOWER(g.chat_type)='group'""",
+            (chat_id, session["user_id"])).fetchone()
+    if not group:
+        return "گروه پیدا نشد.", 404
+    try:
+        result = api(group["token"], "leaveChat", {"chat_id": str(group["chat_id"])}, timeout=15)
+        if not api_ok(result):
+            detail = result.get("description") or result.get("message") or result.get("status_det") or str(result)
+            flash("خروج ربات از گروه ناموفق بود: " + str(detail)[:220], "error")
+            return redirect(url_for("chat_view", chat_id=chat_id))
+        with db() as con:
+            con.execute("DELETE FROM groups WHERE id=? AND bot_id=?", (chat_id, group["bot_id"]))
+            con.execute("DELETE FROM blocked_chats WHERE bot_id=? AND chat_id=?", (group["bot_id"], str(group["chat_id"])))
+        flash("ربات با موفقیت از گروه خارج شد.", "success")
+        return redirect(url_for("bot_view", bot_id=group["bot_id"]))
+    except Exception as exc:
+        flash("خروج ربات از گروه ناموفق بود: " + str(exc)[:220], "error")
+        return redirect(url_for("chat_view", chat_id=chat_id))
+
 
 @app.route("/groups/<int:chat_id>/remove", methods=["POST"])
 @login_required
