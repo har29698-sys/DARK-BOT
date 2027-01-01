@@ -301,6 +301,11 @@ def mention_metadata(text, mentions):
                       "length": size(label), "mention_text_user_id": user_id})
         position = index + len(label)
     return {"meta_data_parts": parts} if parts else None
+def user_profile_payload(text, user_id):
+    # Use one consistent clickable profile action for every moderation result.
+    label = "مشاهده کاربر"
+    body = str(text).rstrip() + "\n👤 " + label + "\nID:\n" + str(user_id)
+    return {"text": body, "metadata": mention_metadata(body, [(label, str(user_id))])}
 def member_label(bot_id, token, chat_id, user_id):
     label = member_username(bot_id, token, chat_id, user_id)
     if label != user_id:
@@ -704,10 +709,14 @@ def process_message(bot_id, token, update, msg, chat_id):
                     detail = result.get("description") or result.get("dev_message") or result.get("message") or str(result)
                     answer = "حذف کاربر ناموفق بود: " + str(detail)[:180]
                     set_group_error(bot_id, chat_id, detail)
-                api(token, "sendMessage", {"chat_id":chat_id,"text":answer,"reply_to_message_id":str(reply_message_id)})
+                payload = user_profile_payload(answer, target_id)
+                payload.update({"chat_id":chat_id,"reply_to_message_id":str(reply_message_id)})
+                api(token, "sendMessage", payload)
             except Exception as exc:
                 set_group_error(bot_id, chat_id, exc)
-                api(token, "sendMessage", {"chat_id":chat_id,"text":"حذف کاربر انجام نشد: "+str(exc)[:150],"reply_to_message_id":str(reply_message_id)})
+                payload = user_profile_payload("حذف کاربر انجام نشد: "+str(exc)[:150], target_id)
+                payload.update({"chat_id":chat_id,"reply_to_message_id":str(reply_message_id)})
+                api(token, "sendMessage", payload)
             return
 
         mute_match = re.fullmatch(r"سکوت\s+(\d+)\s*(دقیقه|ساعت)?", command_text)
@@ -765,7 +774,9 @@ def process_message(bot_id, token, update, msg, chat_id):
                         set_group_error(bot_id, chat_id, exc)
             else:
                 notice = answer
-            api(token,"sendMessage",{"chat_id":chat_id,"text":notice,"reply_to_message_id":str(reply_message_id)})
+            payload = user_profile_payload(notice, target_id)
+            payload.update({"chat_id":chat_id,"reply_to_message_id":str(reply_message_id)})
+            api(token,"sendMessage",payload)
             return
 
 
