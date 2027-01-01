@@ -917,16 +917,30 @@ def process_message(bot_id, token, update, msg, chat_id):
             if api_ok(result):
                 with db() as con:
                     con.execute("UPDATE groups SET deleted_count=deleted_count+1 WHERE bot_id=? AND chat_id=?",(bot_id,chat_id))
-                if warn and sender:
+                if warn and sender and not is_group_admin(bot_id, token, chat_id, sender):
                     with db() as con:
                         con.execute("""INSERT INTO member_stats(bot_id,chat_id,user_id,display_name,warnings)
                             VALUES(?,?,?,?,1) ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET
                             warnings=warnings+1,display_name=excluded.display_name""",(bot_id,chat_id,sender,display_name))
                         stat=con.execute("SELECT warnings FROM member_stats WHERE bot_id=? AND chat_id=? AND user_id=?",(bot_id,chat_id,sender)).fetchone()
-                        if stat and stat["warnings"] >= int(group["warning_limit"] or 3):
-                            con.execute("UPDATE member_stats SET muted_until=? WHERE bot_id=? AND chat_id=? AND user_id=?",
-                                        (time.time()+600,bot_id,chat_id,sender))
-                    api(token,"sendMessage",{"chat_id":chat_id,"text":f"⚠️ {display_name}، پیام شما به دلیل {reason} حذف شد."})
+                        count=int(stat["warnings"] if stat else 1)
+                    limit=max(1,int(group["warning_limit"] or 3))
+                    notice=f"⚠️ {display_name}، پیام شما به دلیل {reason} حذف شد.\nتعداد اخطار: {count} از {limit}"
+                    if count >= limit:
+                        try:
+                            kicked=api(token,"banChatMember",{"chat_id":chat_id,"user_id":sender},timeout=15)
+                            if api_ok(kicked) or kicked.get("data") is True or kicked.get("result") is True:
+                                notice += "\n⛔ تعداد اخطارها تکمیل شد؛ از گروه اخراج شدی."
+                            else:
+                                detail=kicked.get("description") or kicked.get("message") or str(kicked)
+                                notice += "\n⚠️ اخراج خودکار ناموفق بود؛ دسترسی مدیریتی ربات را بررسی کنید."
+                                set_group_error(bot_id,chat_id,detail)
+                        except Exception as exc:
+                            notice += "\n⚠️ اخراج خودکار ناموفق بود؛ دسترسی مدیریتی ربات را بررسی کنید."
+                            set_group_error(bot_id,chat_id,exc)
+                    else:
+                        notice += "\nلطفاً قوانین گروه را رعایت کنید."
+                    api(token,"sendMessage",{"chat_id":chat_id,"text":notice})
                 return True
         except Exception as exc:
             set_group_error(bot_id,chat_id,exc)
@@ -1000,22 +1014,17 @@ def process_message(bot_id, token, update, msg, chat_id):
         return
 
 
-    if not group or not group["antilink_enabled"] or not message_id or not LINK_RE.search(str(text)):
+    if not group or not message_id:
         return
-    try:
-        result = api(token, "deleteMessage", {"chat_id": chat_id, "message_id": str(message_id)})
-        if api_ok(result):
-            with db() as con:
-                con.execute("""UPDATE groups SET deleted_count=deleted_count+1,last_error=NULL
-                               WHERE bot_id=? AND chat_id=?""", (bot_id, chat_id))
-            log.info("Deleted link message bot=%s chat=%s message=%s", bot_id, chat_id, message_id)
-        else:
-            error = result.get("description") or result.get("message") or str(result)
-            set_group_error(bot_id, chat_id, error)
-            log.warning("deleteMessage failed: %s", error)
-    except Exception as exc:
-        set_group_error(bot_id, chat_id, exc)
-        log.exception("deleteMessage request failed")
+    has_link=bool(LINK_RE.search(str(text)))
+    ad_pattern=re.compile(r"(تبلیغ|تبليغ|عضوگیری|عضو گيري|فروش ویژه|فروش محصول|پیج ما|کانال ما|ثبت سفارش|برای خرید|جهت خرید|دایرکت بده|دایرکت دهید|ارسال پیام به آیدی|کد تخفیف)",re.IGNORECASE)
+    is_ad=bool(ad_pattern.search(str(text)))
+    if has_link and group["antilink_enabled"]:
+        remove_message("ارسال لینک",warn=bool(group["warning_enabled"]))
+        return
+    if is_ad and group["warning_enabled"]:
+        remove_message("تبلیغات",warn=True)
+        return
 
 def is_blocked(bot_id, chat_id, update):
     """Deleted groups stay ignored until the bot is added to them again."""
