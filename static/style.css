@@ -1,5 +1,5 @@
 @import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;900&display=swap');
-:root{--bg:#121324;--surface:#1b1d33;--raise:#242743;--line:#31355a;--text:#f3f2fb;--muted:#a3a6c6;--accent:#ff5468;--ok:#3ddc97;--warn:#ffb454;color-scheme:dark}
+:root{--bg:#121324;--surface:#1b1d33;--raise:#242743;--line:#31355a;--text:#f3f2fb;--muted:#a3a6c6;--accent:#398bff;--ok:#3ddc97;--warn:#ffb454;color-scheme:dark}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.8 Vazirmatn,Tahoma,sans-serif;padding-bottom:92px}
 a{color:inherit;text-decoration:none}
@@ -24,9 +24,9 @@ input,textarea,select{width:100%;font:inherit;color:var(--text);background:var(-
 input:focus,textarea:focus,select:focus{border-color:var(--accent);outline:0}
 button,.btn,.ghost{font:inherit;font-size:13px;font-weight:700;border:0;border-radius:12px;padding:10px 16px;background:var(--raise);color:var(--text);cursor:pointer;display:inline-flex;justify-content:center;align-items:center;white-space:nowrap}
 .primary,.btn.primary{background:var(--accent);color:#fff}form>.primary{width:100%;margin-top:14px}
-.success,.start{background:var(--ok);color:#08281a}.danger,.stop,.delete{background:#5a2740;color:#ffd5dc}
+.success,.start{background:var(--ok);color:#08281a}.danger,.stop,.delete{background:#243e68;color:#d5e8ff}
 button:disabled{opacity:.4;cursor:not-allowed}
-.alert{border-radius:14px;padding:11px 15px;margin:0 0 10px}.alert.error{background:#4d2038;color:#ffc3cc}.alert.success{background:#16402f;color:#a8f0cf}
+.alert{border-radius:14px;padding:11px 15px;margin:0 0 10px}.alert.error{background:#172f55;color:#c7e2ff}.alert.success{background:#16402f;color:#a8f0cf}
 .pill{font-size:11px;border-radius:30px;padding:3px 11px;white-space:nowrap}.pill.on{background:#16402f;color:var(--ok)}.pill.off{background:var(--raise);color:var(--muted)}
 .row,.listrow,.chatrow,.featureline{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .row:last-child,.listrow:last-child,.chatrow:last-child,.featureline:last-child{border:0}
