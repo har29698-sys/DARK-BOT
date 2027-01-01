@@ -232,7 +232,11 @@ def discover_group(bot_id, token, chat_id, update, message):
     return category
 
 def process_event(bot_id, token, update, chat_id):
-    """Register chat events and greet newly joined members."""
+    """Register chat events and greet newly joined members, even without member details."""
+    # EventData updates do not necessarily include a member object. The welcome
+    # handler sends a generic greeting whenever a recognized join event arrives.
+    if process_welcome_message_event(bot_id, token, update, None, chat_id):
+        return
     event = update.get("event_data") or update.get("event") or {}
     if not isinstance(event, dict):
         event = {}
