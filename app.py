@@ -273,8 +273,6 @@ def process_event(bot_id, token, update, chat_id):
     # Welcome is on by default for every group; existing per-group text is respected.
     welcome_text = (row["welcome_text"] if row and row["welcome_text"] else
                     "سلام {name}، به گروه خوش اومدی 🌹")
-    if row and not row["welcome_enabled"]:
-        return
     for member in users:
         uid = str(member.get("user_id") or member.get("id") or member.get("user_guid") or "")
         name = " ".join(str(member.get(k) or "") for k in ("first_name", "last_name")).strip()
