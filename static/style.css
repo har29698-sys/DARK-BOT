@@ -181,3 +181,10 @@ button:hover,.btn:hover,.ghost:hover{transform:translateY(-2px);box-shadow:0 8px
 @keyframes bluePanelIn{from{opacity:.8;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
 }
 ::selection{background:#348cff66;color:#fff}
+
+
+/* HARD OVERRIDE: remove remaining red UI accents */
+:root{--accent:#348cff!important;--danger:#24518a!important}
+.danger,.stop,.delete,button.danger,.btn.danger{background:linear-gradient(120deg,#214a80,#2868a8)!important;color:#e5f2ff!important;border-color:#397fc2!important}
+.alert.error,.flash.error,.error{color:#d5eaff}
+.alert.error{background:#15345b!important;border:1px solid #3474b8!important}
