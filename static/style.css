@@ -115,3 +115,14 @@ input:focus,textarea:focus,select:focus{border-color:#398bff;box-shadow:0 0 0 3p
 .brand b,.mainnav a.active,.profilehero .count,.back,.switch a{color:#65aaff}
 .alert.error{background:#172f55;color:#c7e2ff;border:1px solid #285c9d}
 .danger,.stop,.delete{background:#243e68;color:#d5e8ff}
+
+
+/* Extra blue atmosphere and subtle motion */
+@media(prefers-reduced-motion:no-preference){
+ .panel,.card,.profilehero,details.box{animation:blueEnter .45s ease both}
+ .panel:hover,.card:hover,details.box:hover{border-color:#438fe8;box-shadow:0 15px 38px #087bdf26}
+ .chaticon,.botmark{box-shadow:inset 0 0 18px #398bff18}
+ .mainnav a:hover{transform:translateY(-3px);color:#80bdff}
+}
+@keyframes blueEnter{from{opacity:.82;transform:translateY(7px)}to{opacity:1;transform:translateY(0)}}
+::selection{background:#398bff55;color:#fff}
