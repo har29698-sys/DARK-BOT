@@ -394,8 +394,89 @@ def stats_reply(bot_id, token, chat_id, command, sender, target):
     text = (f"📊 آمار کاربر\nنام کاربری: {username}\nآیدی روبیکا: {user_id}\n"
             f"تعداد پیام‌ها: {row['message_count'] if row else 0}\nتعداد اخطارها: {row['warnings'] if row else 0}\nمقام: {role}")
     return (text, mention_metadata(text, [(username, user_id)]))
+def process_welcome_message_event(bot_id, token, update, msg, chat_id):
+    """Handle Rubika system messages announcing that members joined a group."""
+    sources = [msg, update]
+    for source in list(sources):
+        if isinstance(source, dict):
+            for key in ("message", "data", "event"):
+                nested = source.get(key)
+                if isinstance(nested, dict):
+                    sources.append(nested)
+    event_data = None
+    for source in sources:
+        if isinstance(source, dict):
+            candidate = source.get("event_data")
+            if isinstance(candidate, dict):
+                event_data = candidate
+                break
+    if not event_data:
+        return False
+
+    event_type = str(event_data.get("type") or "").replace("_", "").lower()
+    if event_type not in ("addedgroupmembers", "joinedgroupbylink"):
+        return False
+
+    with db() as con:
+        row = con.execute(
+            "SELECT welcome_enabled,welcome_text FROM groups WHERE bot_id=? AND chat_id=?",
+            (bot_id, chat_id)
+        ).fetchone()
+    if not row or not row["welcome_enabled"]:
+        return True
+
+    # Rubika system-message payloads vary; use names when supplied and a
+    # generic welcome when the event only identifies that a member joined.
+    members = []
+    for source in sources + [event_data]:
+        if not isinstance(source, dict):
+            continue
+        for key in ("added_members", "new_members", "members", "users", "joined_users"):
+            value = source.get(key)
+            if isinstance(value, list):
+                members.extend(x for x in value if isinstance(x, dict))
+            elif isinstance(value, dict):
+                members.append(value)
+        for key in ("added_member", "new_member", "user", "member", "participant"):
+            value = source.get(key)
+            if isinstance(value, dict):
+                members.append(value)
+
+    # Deduplicate members by their Rubika user ID.
+    unique = {}
+    for member in members:
+        uid = str(member.get("user_id") or member.get("id") or member.get("user_guid") or "")
+        key = uid or repr(sorted(member.items()))
+        unique[key] = member
+    if not unique:
+        unique["generic"] = {}
+
+    template = row["welcome_text"] or "سلام {name}، به گروه خوش اومدی 🌹"
+    for member in unique.values():
+        name = " ".join(str(member.get(k) or "") for k in ("first_name", "last_name")).strip()
+        name = name or str(member.get("name") or member.get("username") or "دوست عزیز")
+        uid = str(member.get("user_id") or member.get("id") or member.get("user_guid") or "")
+        greeting = template.replace("{name}", name).replace(
+            "{username}", str(member.get("username") or "")
+        ).replace("{id}", uid)
+        try:
+            result = api(token, "sendMessage", {"chat_id": chat_id, "text": greeting}, timeout=15)
+            if not api_ok(result):
+                detail = result.get("description") or result.get("message") or str(result)
+                set_group_error(bot_id, chat_id, detail)
+                log.warning("Welcome send rejected bot=%s chat=%s: %s", bot_id, chat_id, detail)
+        except Exception as exc:
+            set_group_error(bot_id, chat_id, exc)
+            log.exception("Welcome message failed bot=%s chat=%s", bot_id, chat_id)
+    return True
+
+
 def process_message(bot_id, token, update, msg, chat_id):
     if not chat_id:
+        return
+    # Member-join notices arrive as system messages (AddedGroupMembers /
+    # JoinedGroupByLink), not as standalone EventData updates.
+    if process_welcome_message_event(bot_id, token, update, msg, chat_id):
         return
     category = discover_group(bot_id, token, chat_id, update, msg)
     message_id = msg.get("message_id")
