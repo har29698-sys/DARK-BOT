@@ -54,3 +54,58 @@ input.switcher:checked,button.switcher.on{background:var(--ok)}input.switcher:ch
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 thead{display:none}td .grid{grid-template-columns:1fr 1fr!important;margin:0;gap:8px}td input{padding:8px 10px}td .primary{background:var(--raise);margin:0;padding:6px}
 
+
+/* Blue neon visual refresh — presentation only */
+:root{
+ --accent:#398bff;
+ --bg:#0b1224;
+ --surface:#111d35;
+ --raise:#192b4b;
+ --line:#29466f;
+ --text:#edf5ff;
+ --muted:#9bb1d0;
+ --ok:#35d6b0;
+ --warn:#ffc46b;
+}
+body{
+ background:
+ radial-gradient(ellipse at 12% 0%,rgba(37,112,230,.17),transparent 38%),
+ radial-gradient(ellipse at 95% 35%,rgba(32,180,255,.09),transparent 32%),
+ var(--bg);
+}
+.brand b,.mainnav a.active,.profilehero .count,.back,.switch a{color:#65aaff}
+.mark{background:linear-gradient(135deg,#2674ed,#38c5ff);box-shadow:0 5px 22px #2788ff55}
+.panel,.card,.profilehero,details.box{
+ border:1px solid #29466f99;
+ box-shadow:0 12px 32px #02081755;
+}
+.hero{
+ background:linear-gradient(130deg,#1557c8,#168edb 58%,#28b9e9);
+ box-shadow:0 12px 30px #087bdf35;
+}
+button,.btn,.ghost,.mainnav a,.tabs a,.chaticon,.botmark{
+ transition:transform .2s ease,box-shadow .2s ease,background .2s ease,border-color .2s ease;
+}
+button:hover,.btn:hover,.ghost:hover{
+ transform:translateY(-2px);
+ box-shadow:0 7px 20px #258cff35;
+}
+.primary,.btn.primary{
+ background:linear-gradient(120deg,#2874ed,#20a8ed);
+ box-shadow:0 5px 18px #278cff35;
+}
+.mainnav{background:rgba(14,25,47,.94);backdrop-filter:blur(16px);border-top-color:#29466f}
+.mainnav a.active{background:linear-gradient(135deg,#173d70,#1a527d)}
+input:focus,textarea:focus,select:focus{border-color:#398bff;box-shadow:0 0 0 3px #398bff22}
+.alert.error{background:#172f55;color:#b9d9ff;border:1px solid #285c9d}
+.danger,.stop,.delete{background:#243e68;color:#c9e1ff}
+.hero .counts{background:#061d3b55}
+.pill.off{background:#203654;color:#a9c3e5}
+.switcher:checked,button.switcher.on{background:#398bff}
+.progress i{background:linear-gradient(90deg,#2874ed,#35c5ff)}
+.auth{border:1px solid #29466f;background:linear-gradient(145deg,#142440,#101a30);box-shadow:0 18px 50px #02081777}
+.mark,.primary,.hero{position:relative;overflow:hidden}
+@media(prefers-reduced-motion:no-preference){
+ .mark:after,.hero:after{content:"";position:absolute;inset:-60% auto -60% -45%;width:35%;transform:rotate(25deg);background:linear-gradient(90deg,transparent,#ffffff26,transparent);animation:blueShine 7s ease-in-out infinite}
+ @keyframes blueShine{0%,65%{left:-45%}100%{left:125%}}
+}
