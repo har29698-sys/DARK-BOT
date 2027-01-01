@@ -942,7 +942,7 @@ def process_message(bot_id, token, update, msg, chat_id):
                         notice += "\nلطفاً قوانین گروه را رعایت کنید."
                     # Keep the warning profile action consistent with group statistics.
                     profile_label = "مشاهده کاربر"
-                    notice += f"\n👤 {profile_label}\nآیدی عددی روبیکا: {sender}"
+                    notice += f"\n👤 {profile_label}\nID:\n{sender}"
                     warning_payload = {"chat_id":chat_id,"text":notice}
                     warning_payload["metadata"] = mention_metadata(notice, [(profile_label, sender)])
                     api(token,"sendMessage",warning_payload)
