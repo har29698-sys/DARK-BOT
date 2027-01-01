@@ -109,3 +109,9 @@ input:focus,textarea:focus,select:focus{border-color:#398bff;box-shadow:0 0 0 3p
  .mark:after,.hero:after{content:"";position:absolute;inset:-60% auto -60% -45%;width:35%;transform:rotate(25deg);background:linear-gradient(90deg,transparent,#ffffff26,transparent);animation:blueShine 7s ease-in-out infinite}
  @keyframes blueShine{0%,65%{left:-45%}100%{left:125%}}
 }
+
+/* Final blue-only overrides for every remaining red accent */
+:root{--accent:#398bff;color-scheme:dark}
+.brand b,.mainnav a.active,.profilehero .count,.back,.switch a{color:#65aaff}
+.alert.error{background:#172f55;color:#c7e2ff;border:1px solid #285c9d}
+.danger,.stop,.delete{background:#243e68;color:#d5e8ff}
